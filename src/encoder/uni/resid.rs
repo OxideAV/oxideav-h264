@@ -189,14 +189,20 @@ pub(crate) fn satd(
     w: usize,
     h: usize,
 ) -> u32 {
-    debug_assert!(w <= 16 && w % 4 == 0 && h % 4 == 0);
+    debug_assert!(w <= 16 && w.is_multiple_of(4) && h.is_multiple_of(4));
     let mut sum = 0u32;
     for by in (0..h).step_by(4) {
         let mut t = [[0i16; 16]; 4];
         for (r, row) in t.iter_mut().enumerate() {
             let s = &src[(by + r) * src_stride..][..w];
             let p = &pred[(by + r) * pred_stride..][..w];
-            for (g, out) in row.chunks_exact_mut(4).take(w / 4).enumerate() {
+            for (g, out) in row
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .take(w / 4)
+                .enumerate()
+            {
                 let d = |i: usize| i16::from(s[4 * g + i]) - i16::from(p[4 * g + i]);
                 let (a, b, c, e) = (d(0), d(1), d(2), d(3));
                 let (s0, s1, d0, d1) = (a + e, b + c, a - e, b - c);
