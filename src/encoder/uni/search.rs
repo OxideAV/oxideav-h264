@@ -44,6 +44,18 @@ pub(crate) struct Found {
     pub cost: u32,
 }
 
+/// Distortion metric of the sub-sample refinement stages. The
+/// reported cost is in the metric of the last stage.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubPel {
+    /// SAD at half and quarter sample positions.
+    Sad,
+    /// SAD at half, SATD at quarter sample positions.
+    SatdQuarter,
+    /// SATD at both.
+    Satd,
+}
+
 /// Search context of one source picture / reference pair.
 pub(crate) struct Search<'a> {
     pub src: &'a [u8],
@@ -51,8 +63,8 @@ pub(crate) struct Search<'a> {
     pub refp: &'a RefPic<'a>,
     /// λ for absolute-difference distortions, in 1/16 units.
     pub lambda16: u32,
-    /// Use SATD instead of SAD for the sub-sample refinement.
-    pub subpel_satd: bool,
+    /// Distortion metric of the sub-sample refinement.
+    pub subpel: SubPel,
     /// Largest vector component magnitudes (quarter samples) the
     /// level allows (Table A-1 `MaxVmvR`, and the horizontal range of
     /// §A.3.1).
@@ -180,10 +192,10 @@ impl Search<'_> {
             }
         }
         // Sub-sample refinement: eight neighbours at half, then at
-        // quarter sample distance.
+        // quarter sample distance, each stage under its own metric.
         let mut scratch = [0u8; 256];
-        let metric = |mv: Mv, scratch: &mut [u8; 256]| -> u32 {
-            if self.subpel_satd {
+        let metric = |mv: Mv, scratch: &mut [u8; 256], satd_on: bool| -> u32 {
+            if satd_on {
                 self.refp.hp.predict(
                     4 * x as i32 + i32::from(mv.0),
                     4 * y as i32 + i32::from(mv.1),
@@ -204,10 +216,15 @@ impl Search<'_> {
                 self.sad(x, y, w, h, mv)
             }
         };
-        if self.subpel_satd {
-            best_cost = metric(best, &mut scratch) + self.rate(best, mvp);
-        }
-        for step in [2i16, 1] {
+        let mut metric_is_satd = false;
+        for (step, satd_on) in [
+            (2i16, self.subpel == SubPel::Satd),
+            (1, self.subpel != SubPel::Sad),
+        ] {
+            if satd_on != metric_is_satd {
+                best_cost = metric(best, &mut scratch, satd_on) + self.rate(best, mvp);
+                metric_is_satd = satd_on;
+            }
             let centre = best;
             for (dx, dy) in [
                 (-1i16, 0i16),
@@ -223,7 +240,27 @@ impl Search<'_> {
                 if !self.valid(x, y, w, h, mv) {
                     continue;
                 }
-                let c = metric(mv, &mut scratch) + self.rate(mv, mvp);
+                let c = metric(mv, &mut scratch, satd_on) + self.rate(mv, mvp);
+                if c < best_cost {
+                    best_cost = c;
+                    best = mv;
+                }
+            }
+        }
+        // The start vectors themselves, at their exact sub-sample
+        // positions: a neighbour's vector that predicts as well costs
+        // fewer bits than a freshly refined one.
+        {
+            let satd_on = self.subpel != SubPel::Sad;
+            let mut tried = [best; 12];
+            let mut n = 1;
+            for &mv in std::iter::once(&mvp).chain(cands) {
+                if tried[..n].contains(&mv) || !self.valid(x, y, w, h, mv) {
+                    continue;
+                }
+                tried[n] = mv;
+                n += 1;
+                let c = metric(mv, &mut scratch, satd_on) + self.rate(mv, mvp);
                 if c < best_cost {
                     best_cost = c;
                     best = mv;
@@ -234,32 +271,6 @@ impl Search<'_> {
             mv: best,
             cost: best_cost,
         }
-    }
-
-    /// Cost (same metric as the refinement stage) of a given vector.
-    pub(crate) fn cost_of(&self, x: usize, y: usize, w: usize, h: usize, mv: Mv, mvp: Mv) -> u32 {
-        let d = if self.subpel_satd {
-            let mut scratch = [0u8; 256];
-            self.refp.hp.predict(
-                4 * x as i32 + i32::from(mv.0),
-                4 * y as i32 + i32::from(mv.1),
-                w,
-                h,
-                &mut scratch,
-                16,
-            );
-            satd(
-                &self.src[y * self.stride + x..],
-                self.stride,
-                &scratch,
-                16,
-                w,
-                h,
-            )
-        } else {
-            self.sad(x, y, w, h, mv)
-        };
-        d + self.rate(mv, mvp)
     }
 }
 

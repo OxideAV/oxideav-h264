@@ -175,7 +175,12 @@ pub(crate) fn hadamard4(x: &[i32; 16]) -> [i32; 16] {
 }
 
 /// Sum of absolute Hadamard-transformed differences of a `w` x `h`
-/// block (multiples of 4), halved to the SAD scale.
+/// block (multiples of 4, `w` at most 16), halved to the SAD scale.
+///
+/// Four rows at a time: the horizontal butterflies run on each group
+/// of four differences, the vertical ones column-wise over a
+/// fixed-width row (columns past `w` hold zeros), which the compiler
+/// vectorises.
 pub(crate) fn satd(
     src: &[u8],
     src_stride: usize,
@@ -184,22 +189,52 @@ pub(crate) fn satd(
     w: usize,
     h: usize,
 ) -> u32 {
+    debug_assert!(w <= 16 && w % 4 == 0 && h % 4 == 0);
     let mut sum = 0u32;
     for by in (0..h).step_by(4) {
-        for bx in (0..w).step_by(4) {
-            let mut d = [0i32; 16];
-            for r in 0..4 {
-                let s = &src[(by + r) * src_stride + bx..][..4];
-                let p = &pred[(by + r) * pred_stride + bx..][..4];
-                for c in 0..4 {
-                    d[r * 4 + c] = i32::from(s[c]) - i32::from(p[c]);
-                }
+        let mut t = [[0i16; 16]; 4];
+        for (r, row) in t.iter_mut().enumerate() {
+            let s = &src[(by + r) * src_stride..][..w];
+            let p = &pred[(by + r) * pred_stride..][..w];
+            for (g, out) in row.chunks_exact_mut(4).take(w / 4).enumerate() {
+                let d = |i: usize| i16::from(s[4 * g + i]) - i16::from(p[4 * g + i]);
+                let (a, b, c, e) = (d(0), d(1), d(2), d(3));
+                let (s0, s1, d0, d1) = (a + e, b + c, a - e, b - c);
+                out[0] = s0 + s1;
+                out[1] = d0 + d1;
+                out[2] = s0 - s1;
+                out[3] = d0 - d1;
             }
-            let t = hadamard4(&d);
-            sum += t.iter().map(|v| v.unsigned_abs()).sum::<u32>();
         }
+        let mut acc = [0u16; 16];
+        for c in 0..16 {
+            let (a, b, cc, e) = (t[0][c], t[1][c], t[2][c], t[3][c]);
+            let (s0, s1, d0, d1) = (a + e, b + cc, a - e, b - cc);
+            acc[c] = (s0 + s1).unsigned_abs()
+                + (d0 + d1).unsigned_abs()
+                + (s0 - s1).unsigned_abs()
+                + (d0 - d1).unsigned_abs();
+        }
+        sum += acc.iter().map(|&v| u32::from(v)).sum::<u32>();
     }
     sum.div_ceil(2)
+}
+
+/// SATD of one 4x4 block against a 4-wide prediction tile.
+#[inline]
+pub(crate) fn satd4(src: &[u8], src_stride: usize, pred: &[u8; 16]) -> u32 {
+    let mut d = [0i32; 16];
+    for r in 0..4 {
+        let s = &src[r * src_stride..][..4];
+        for c in 0..4 {
+            d[r * 4 + c] = i32::from(s[c]) - i32::from(pred[r * 4 + c]);
+        }
+    }
+    hadamard4(&d)
+        .iter()
+        .map(|v| v.unsigned_abs())
+        .sum::<u32>()
+        .div_ceil(2)
 }
 
 /// Sum of squared differences of a `w` x `h` block.
@@ -427,6 +462,38 @@ pub(crate) fn add4(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The row-batched SATD equals the per-block definition.
+    #[test]
+    fn satd_equals_blockwise_hadamard() {
+        let mut seed = 7u32;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 16) as u8
+        };
+        let a: Vec<u8> = (0..32 * 32).map(|_| rnd()).collect();
+        let b: Vec<u8> = (0..32 * 32).map(|_| rnd()).collect();
+        for (w, h) in [(16, 16), (16, 8), (8, 16), (8, 8), (4, 4), (8, 4), (4, 8)] {
+            let mut want = 0u32;
+            for by in (0..h).step_by(4) {
+                for bx in (0..w).step_by(4) {
+                    let mut d = [0i32; 16];
+                    for r in 0..4 {
+                        for c in 0..4 {
+                            d[r * 4 + c] = i32::from(a[(by + r) * 32 + bx + c + 3])
+                                - i32::from(b[(by + r) * 20 + bx + c + 1]);
+                        }
+                    }
+                    want += hadamard4(&d).iter().map(|v| v.unsigned_abs()).sum::<u32>();
+                }
+            }
+            assert_eq!(
+                satd(&a[3..], 32, &b[1..], 20, w, h),
+                want.div_ceil(2),
+                "{w}x{h}"
+            );
+        }
+    }
 
     /// Forward transform + quantiser + §8.5.12 inverse reproduce a
     /// residual to within the quantiser step.

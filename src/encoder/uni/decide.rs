@@ -12,9 +12,9 @@ use super::cavlc::write_mb;
 use super::intra::{Edge4, EdgeN};
 use super::resid::{
     Quant, add4, chroma_dc_inverse, fdct4_diff, hadamard4, idct4, idct4_dc, luma_dc_inverse, satd,
-    ssd, unscan,
+    satd4, ssd, unscan,
 };
-use super::search::{Found, RefPic, Search, predict_chroma, predict_luma};
+use super::search::{Found, RefPic, Search, SubPel, predict_chroma, predict_luma};
 use super::{
     BLK_X, BLK_Y, Class, MbCode, MbInfo, Mv, Nb, Part, Syntax, ZIGZAG, block_mask, nc_chroma,
     nc_luma, partitions, predict_mv, predicted_i4_mode, skip_mv,
@@ -389,8 +389,7 @@ impl Pic<'_> {
                 }
                 e.predict(mode, &mut pred);
                 let mode_bits = if mode == predicted { 1.0 } else { 4.0 };
-                let c =
-                    satd(&self.src_y[o..], w, &pred, 4, 4, 4) + (q.lambda_abs * mode_bits) as u32;
+                let c = satd4(&self.src_y[o..], w, &pred) + (q.lambda_abs * mode_bits) as u32;
                 if c < best.0 {
                     best = (c, mode, pred);
                 }
@@ -615,6 +614,26 @@ impl Pic<'_> {
         t.u = ru;
         t.v = rv;
         self.finish(at, q, chain_qp, true, t);
+        // The same motion with no residual at all: the block-level
+        // decisions above each kept what paid for itself, but dropping
+        // everything also drops coded_block_pattern's long codes and
+        // mb_qp_delta.
+        if self.effort >= 1 && (t.mb.info.cbp_luma != 0 || t.mb.info.cbp_chroma != 0) {
+            let mut z = Trial::new(chain_qp);
+            z.mb.info = t.mb.info;
+            z.mb.info.cbp_luma = 0;
+            z.mb.info.cbp_chroma = 0;
+            z.mb.info.nz = [0; 16];
+            z.mb.info.nzc = [[0; 4]; 2];
+            z.mb.info.dc_cbf = 0;
+            z.y = py;
+            z.u = pu;
+            z.v = pv;
+            self.finish(at, q, chain_qp, true, &mut z);
+            if z.j < t.j {
+                *t = z;
+            }
+        }
     }
 
     /// Inter analysis of a P macroblock: P_Skip, then the best
@@ -627,7 +646,11 @@ impl Pic<'_> {
             stride: self.w,
             refp: &self.refs[r],
             lambda16: (q.lambda_abs * 16.0) as u32,
-            subpel_satd: self.effort >= 1,
+            subpel: match self.effort {
+                0 => SubPel::Sad,
+                1 => SubPel::SatdQuarter,
+                _ => SubPel::Satd,
+            },
             mv_limit: self.mv_limit,
         };
         let search = searcher(0);
@@ -694,28 +717,34 @@ impl Pic<'_> {
         }
 
         // 16x16 search, over every reference picture.
-        let mut cands: [Mv; 8] = [(0, 0); 8];
-        let mut nc = 0;
-        let mut push = |mv: Mv| {
-            if nc < 8 {
-                cands[nc] = mv;
-                nc += 1;
+        // Start vectors with the reference index they point into: the
+        // inferred skip vector, the neighbours', the co-located ones of
+        // the previous picture.
+        let mut base: [(Mv, i8); 8] = [((0, 0), 0); 8];
+        let mut nb_count = 0;
+        let mut push = |mv: Mv, refi: i8| {
+            if refi >= 0 && nb_count < 8 {
+                base[nb_count] = (mv, refi);
+                nb_count += 1;
             }
         };
-        push(pskip);
+        push(pskip, 0);
         if let Some(m) = at.nb.left {
-            push(m.mv[3]);
+            push(m.mv[3], m.refi[1]);
         }
         if let Some(m) = at.nb.top {
-            push(m.mv[12]);
+            push(m.mv[12], m.refi[2]);
         }
         if let Some(m) = at.nb.topright {
-            push(m.mv[12]);
+            push(m.mv[12], m.refi[2]);
+        }
+        if let Some(m) = at.nb.topleft {
+            push(m.mv[15], m.refi[3]);
         }
         let mbi = at.mb_y * self.w_mbs + at.mb_x;
         if let Some(t) = self.temporal.get(mbi * 4..mbi * 4 + 4) {
-            push(t[0]);
-            push(t[3]);
+            push(t[0], 0);
+            push(t[3], 0);
         }
         let lam = |bits: u32| (search.lambda16 * bits) >> 4;
         let mut f16 = Found {
@@ -725,14 +754,22 @@ impl Pic<'_> {
         let mut r16 = 0usize;
         for r in 0..nrefs {
             let mvp = predict_mv(&at.nb, &blank, 0, 0, 0, 4, super::MvpRule::Median, r as i8);
-            if r > 0 && nc < 8 {
-                // Constant motion: the vector grows with the temporal
-                // distance.
-                let (k, d) = ((r + 1) as i32, (r16 + 1) as i32);
+            // Constant motion: a vector grows with the temporal
+            // distance of the reference it points into.
+            let scale = |mv: Mv, from: usize| {
+                let (k, d) = ((r + 1) as i32, (from + 1) as i32);
                 let s = |v: i16| (i32::from(v) * k / d).clamp(-8000, 8000) as i16;
-                cands[nc.min(7)] = (s(f16.mv.0), s(f16.mv.1));
+                (s(mv.0), s(mv.1))
+            };
+            let mut cands: [Mv; 9] = [(0, 0); 9];
+            for (c, &(mv, from)) in cands.iter_mut().zip(&base[..nb_count]) {
+                *c = scale(mv, from as usize);
             }
-            let n = if r > 0 { (nc + 1).min(8) } else { nc };
+            let mut n = nb_count;
+            if r > 0 {
+                cands[n] = scale(f16.mv, r16);
+                n += 1;
+            }
             let mut f = searcher(r).run(x, y, 16, 16, mvp, &cands[..n]);
             f.cost += lam(ref_bits(r));
             if f.cost < f16.cost {

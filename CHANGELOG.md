@@ -46,6 +46,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (was +47 % .. +220 % per clip), CAVLC **+12.5 %**; streams decode
   identically in our decoder and a black-box decoder. The pinned
   streams of `integration_registry_bit_identity` are re-pinned.
+- Shared core, second pass: the start vectors of a motion search
+  (predictor, neighbours', co-located, each scaled to the temporal
+  distance of the reference searched) are also evaluated at their
+  exact sub-sample positions after the refinement — a neighbour's
+  vector that predicts as well costs fewer bits than a freshly refined
+  one (BD-rate −1.2 points over the clip set, −3 on the pans); an inter
+  macroblock is also tried with no residual at all (−0.2); SATD runs
+  four rows at a time on a fixed-width row (the sub-sample refinement
+  was 45 % of the encode time, now 25 %) and the half-sample stage of
+  the default effort ranks by SAD.
+- Rate-controlled sessions give the IDR picture a quantiser step 5 QP
+  finer than the P pictures (`I_QP_ADVANTAGE` in the controller's
+  budget split), as the constant-QP sessions do.
 - Registry encoder options: `effort` (0 fastest, 1 default, 2
   thorough), `refs` (1..=16, default 3), `i_qp_offset` (`auto` or
   −12..=12). `SessionConfig::effort` / `refs` / `i_qp_offset`,

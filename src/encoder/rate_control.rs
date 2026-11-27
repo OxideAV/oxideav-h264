@@ -155,6 +155,10 @@ pub enum RcFrameKind {
 /// the content's B/P cost ratio is stable.
 const B_QP_OFFSET: f64 = 2.0;
 
+/// QP steps by which the controller codes IDR pictures finer than P
+/// pictures.
+const I_QP_ADVANTAGE: f64 = 5.0;
+
 /// Number of frame kinds the controller models.
 const NUM_KINDS: usize = 3;
 
@@ -367,6 +371,12 @@ impl RateController {
             B_DEFAULT_RATIO * refc
         };
         let u_b = u_b_raw / (2.0f64).powf(B_QP_OFFSET / 6.0);
+        // The IDR picture is the root of its GOP's prediction chains:
+        // its quality is inherited by every picture after it, so it
+        // gets a step `I_QP_ADVANTAGE` QP finer than the P pictures
+        // (the constant-QP sessions do the same, see
+        // `SessionConfig::i_qp_offset`).
+        let u_i = u_i * (2.0f64).powf(I_QP_ADVANTAGE / 6.0);
         [u_i, u_p, u_b]
     }
 
