@@ -86,6 +86,7 @@ pub mod sp;
 pub mod sps;
 #[doc(hidden)] // internal — exposed for tests/fuzz; not part of the stable API
 pub mod transform;
+pub(crate) mod uni;
 
 use crate::cavlc::CoeffTokenContext;
 
@@ -729,6 +730,15 @@ pub struct EncoderConfig {
     /// vector each) in P pictures. Default `true`; `false` keeps P
     /// macroblocks to one vector (P_Skip / P_L0_16x16).
     pub p_8x8: bool,
+    /// Search / decision effort of the shared I / P mode-decision core
+    /// (`encoder::uni`, used by [`session::EncoderSession`] for 8-bit
+    /// 4:2:0 pictures): `0` fastest (one vector per macroblock
+    /// shape decision off, plain dead-zone quantiser), `1` default
+    /// (all P partitions down to 8x8, rate-aware level decisions),
+    /// `2` thorough (SATD sub-sample search, two fully coded
+    /// partition candidates, every Intra_16x16 mode fully coded).
+    /// Values above 2 are treated as 2.
+    pub effort: u8,
 }
 
 impl EncoderConfig {
@@ -914,6 +924,13 @@ impl EncoderConfig {
         self
     }
 
+    /// Set [`EncoderConfig::effort`].
+    #[must_use]
+    pub fn with_effort(mut self, v: u8) -> Self {
+        self.effort = v;
+        self
+    }
+
     /// Set [`EncoderConfig::p_8x8`].
     #[must_use]
     pub fn with_p_8x8(mut self, v: bool) -> Self {
@@ -952,6 +969,7 @@ impl EncoderConfig {
             table_8_10_cy_offset: 0,
             threads: 1,
             p_8x8: true,
+            effort: 1,
             crop_right: 0,
             crop_bottom: 0,
         }

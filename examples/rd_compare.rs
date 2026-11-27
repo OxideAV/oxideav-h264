@@ -360,10 +360,10 @@ fn main() {
             secs / frames as f64
         );
         if a.reference {
-            let rp = a.work.join(format!("{stem}_ref_q{qp}.h264"));
+            let rp = a.work.join(format!("{stem}{tag}_ref_q{qp}.h264"));
             let rsecs = encode_reference(&a, qp, &rp);
-            let rdec = decode_tool(&rp, &a.work.join(format!("{stem}_ref_q{qp}.dec.yuv")));
-            let _ = std::fs::remove_file(a.work.join(format!("{stem}_ref_q{qp}.dec.yuv")));
+            let rdec = decode_tool(&rp, &a.work.join(format!("{stem}{tag}_ref_q{qp}.dec.yuv")));
+            let _ = std::fs::remove_file(a.work.join(format!("{stem}{tag}_ref_q{qp}.dec.yuv")));
             let rb = std::fs::metadata(&rp).expect("stat").len();
             let rpsnr = psnr(&src, &rdec, a.w, a.h);
             anchor.push((rb as f64, rpsnr[3]));

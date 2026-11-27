@@ -225,28 +225,46 @@ fn cbr_cabac_session_decodes() {
     cross_check_reference(&stream, &own, "cbr-cabac-session");
 }
 
+/// Constant-QP sessions: P pictures at the session QP, the IDR finer
+/// by the I / P offset — automatic by default (5 steps for the first
+/// GOP), explicit through `i_qp_offset`, and `Some(0)` codes every
+/// picture at the session QP. A finer IDR is a larger and better one.
 #[test]
-fn constant_qp_session_matches_stateless_calls() {
-    let cfg = SessionConfig::constant_qp(W, H, 26);
-    let mut s = EncoderSession::new(cfg);
-    let (y, u, v) = make_frame(0);
-    let sf = s.encode_frame(&y, &u, &v);
-    assert!(sf.is_idr);
-    assert_eq!(sf.qp, 26);
-    assert_eq!(sf.filler_bits, 0);
+fn constant_qp_session_idr_offset() {
+    let run = |offset: Option<i32>| {
+        let mut s =
+            EncoderSession::new(SessionConfig::constant_qp(W, H, 26).with_i_qp_offset(offset));
+        let frames: Vec<SessionFrame> = (0..3)
+            .map(|n| {
+                let (y, u, v) = make_frame(n);
+                s.encode_frame(&y, &u, &v)
+            })
+            .collect();
+        assert!(frames[0].is_idr && !frames[1].is_idr);
+        assert!(frames.iter().all(|f| f.filler_bits == 0));
+        assert!(frames[1..].iter().all(|f| f.qp == 26));
+        frames
+    };
+    let auto = run(None);
+    assert_eq!(auto[0].qp, 21);
+    let flat = run(Some(0));
+    assert_eq!(flat[0].qp, 26);
+    let fine = run(Some(-8));
+    assert_eq!(fine[0].qp, 18);
+    assert!(fine[0].annex_b.len() > auto[0].annex_b.len());
+    assert!(auto[0].annex_b.len() > flat[0].annex_b.len());
 
-    use oxideav_h264::encoder::{Encoder, EncoderConfig, YuvFrame};
-    let direct = Encoder::new(EncoderConfig::new(W, H)).encode_idr(&YuvFrame {
-        width: W,
-        height: H,
-        y: &y,
-        u: &u,
-        v: &v,
-    });
-    assert_eq!(
-        sf.annex_b, direct.annex_b,
-        "constant-QP session must reproduce the stateless output"
-    );
+    let (src, _, _) = make_frame(0);
+    let psnr_idr = |frames: &[SessionFrame]| {
+        let own = decode_own(&frames[0].annex_b);
+        let sse: f64 = src
+            .iter()
+            .zip(&own[0].planes[0].data)
+            .map(|(&a, &b)| (f64::from(a) - f64::from(b)).powi(2))
+            .sum();
+        10.0 * (255.0 * 255.0 * src.len() as f64 / sse.max(1.0)).log10()
+    };
+    assert!(psnr_idr(&auto) > psnr_idr(&flat) + 1.0);
 }
 
 #[test]

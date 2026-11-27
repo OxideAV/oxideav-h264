@@ -142,6 +142,16 @@ pub struct H264EncoderOptions {
     /// (4-byte length-prefixed NAL units without parameter sets /
     /// filler; `extradata` = `AVCDecoderConfigurationRecord`).
     pub format: String,
+    /// Round-495 — search / decision effort of the I and P pictures
+    /// of the 8-bit 4:2:0 path: 0 fastest, 1 default, 2 thorough.
+    pub effort: u32,
+    /// Round-495 — reference pictures a P picture may predict from
+    /// (8-bit 4:2:0 path; 1..=16, capped by the level's DPB size).
+    pub refs: u32,
+    /// Round-495 — `rc=cqp`, 8-bit 4:2:0 path: quantiser offset of IDR
+    /// pictures relative to `qp`: `auto` (default) or an integer in
+    /// −12..=12 (`0` codes every picture at `qp`).
+    pub i_qp_offset: String,
 }
 
 impl H264EncoderOptions {
@@ -169,6 +179,9 @@ impl Default for H264EncoderOptions {
             intra_4x4: true,
             intra_8x8: true,
             format: "annexb".to_string(),
+            effort: 1,
+            refs: 3,
+            i_qp_offset: "auto".to_string(),
         }
     }
 }
@@ -262,6 +275,24 @@ impl CodecOptionsStruct for H264EncoderOptions {
             help: "Intra_8x8 macroblocks (High-family path, with transform_8x8=true; 4:0:0 / 4:2:0 / 4:2:2)",
         },
         OptionField {
+            name: "effort",
+            kind: OptionKind::U32,
+            default: OptionValue::U32(1),
+            help: "search / decision effort of I and P pictures on the 8-bit 4:2:0 path: 0 fastest, 1 default, 2 thorough",
+        },
+        OptionField {
+            name: "refs",
+            kind: OptionKind::U32,
+            default: OptionValue::U32(3),
+            help: "reference pictures a P picture may predict from on the 8-bit 4:2:0 path (1..=16, capped by the level's DPB size)",
+        },
+        OptionField {
+            name: "i_qp_offset",
+            kind: OptionKind::String,
+            default: OptionValue::String(String::new()),
+            help: "rc=cqp on the 8-bit 4:2:0 path: quantiser offset of IDR pictures relative to qp; auto (default: -6..-2 from the previous GOP's P / IDR size ratio) or an integer -12..=12",
+        },
+        OptionField {
             name: "format",
             kind: OptionKind::Enum(&["annexb", "avcc"]),
             default: OptionValue::String(String::new()),
@@ -286,6 +317,9 @@ impl CodecOptionsStruct for H264EncoderOptions {
             "intra_4x4" => self.intra_4x4 = value.as_bool()?,
             "intra_8x8" => self.intra_8x8 = value.as_bool()?,
             "format" => self.format = value.as_str()?.to_string(),
+            "effort" => self.effort = value.as_u32()?,
+            "refs" => self.refs = value.as_u32()?,
+            "i_qp_offset" => self.i_qp_offset = value.as_str()?.to_string(),
             _ => unreachable!("guarded by SCHEMA"),
         }
         Ok(())
@@ -491,7 +525,19 @@ impl H264CodecEncoder {
     /// outside [`accepted_pixel_formats`], a profile that does not
     /// admit the layout, or inconsistent rate-control settings.
     pub fn new(params: &CodecParameters) -> Result<Self> {
-        let opts: H264EncoderOptions = parse_options(&params.options)?;
+        // A pipeline forwards container track records to the encoder
+        // (keys namespaced like `mkv.*`, `mp4.*`): keys of another
+        // namespace are not ours to judge. Bare keys and `h264.*` keys
+        // are, and an unknown one is an error.
+        let mut own = oxideav_core::CodecOptions::new();
+        for (k, v) in params.options.iter() {
+            match k.split_once('.') {
+                Some(("h264", rest)) => own = own.set(rest, v),
+                Some(_) => {}
+                None => own = own.set(k, v),
+            }
+        }
+        let opts: H264EncoderOptions = parse_options(&own)?;
 
         let width = params
             .width
@@ -533,6 +579,17 @@ impl H264CodecEncoder {
                 opts.bframes
             )));
         }
+        let i_qp_offset = match opts.i_qp_offset.as_str() {
+            "" | "auto" => None,
+            s => Some(
+                s.parse::<i32>()
+                    .ok()
+                    .filter(|v| (-12..=12).contains(v))
+                    .ok_or_else(|| {
+                        Error::invalid(format!("i_qp_offset '{s}': expected auto or -12..=12"))
+                    })?,
+            ),
+        };
         let avcc = match opts.format.as_str() {
             "" | "annexb" => false,
             "avcc" => true,
@@ -670,6 +727,9 @@ impl H264CodecEncoder {
                     rate_control,
                     recovery_point_sei: false,
                     monochrome: coded_cf == 0,
+                    effort: opts.effort.min(2) as u8,
+                    refs: opts.refs.clamp(1, 16),
+                    i_qp_offset,
                 });
                 if target_bitrate > 0 && mode.is_some() {
                     output_params.bit_rate = Some(u64::from(target_bitrate));

@@ -3233,7 +3233,7 @@ fn output_dpb_sizing(sps: &Sps) -> (u32, u32) {
 /// Unknown `level_idc` values fall through to the lowest bucket
 /// (MaxDpbMbs = 396) to minimise over-allocation while still
 /// permitting at least one reference picture.
-fn max_dpb_mbs_for_level(level_idc: u8, constraint_set3_flag: bool) -> u32 {
+pub(crate) fn max_dpb_mbs_for_level(level_idc: u8, constraint_set3_flag: bool) -> u32 {
     match level_idc {
         9 => 396,  // Level 1b (Baseline / Constrained Baseline shorthand)
         10 => 396, // level 1

@@ -29,6 +29,7 @@
 //! [`EncoderSession::encode_frame`] remains for `b_frames == 0`
 //! sessions.
 
+use crate::encoder::halfpel::HalfPel;
 use crate::encoder::nal::build_filler_nal;
 use crate::encoder::pad::CodedGeometry;
 use crate::encoder::rate_control::{
@@ -42,6 +43,8 @@ use crate::encoder::{
     EncodedB, EncodedFrameRef, EncodedIdr, EncodedP, Encoder, EncoderConfig, YuvFrame,
 };
 use crate::vui::{HrdParameters, TimingInfo, VuiParameters};
+use std::collections::VecDeque;
+use std::sync::OnceLock;
 
 /// Rate-control selection for a session.
 #[derive(Debug, Clone, Copy)]
@@ -91,9 +94,46 @@ pub struct SessionConfig {
     /// slices, and width / height may be odd (`CropUnitX = CropUnitY =
     /// 1`). Default `false` (4:2:0).
     pub monochrome: bool,
+    /// Search / decision effort for I and P pictures, see
+    /// [`EncoderConfig::effort`]. Default 1.
+    pub effort: u8,
+    /// Reference pictures a P picture may predict from (1..=16),
+    /// 8-bit 4:2:0 only. The session lowers it to what the stream's
+    /// level allows (Table A-1 `MaxDpbMbs`). Default 1.
+    pub refs: u32,
+    /// Constant-QP sessions, 8-bit 4:2:0: quantiser offset of IDR
+    /// pictures relative to the session QP (negative = finer). `None`
+    /// (default) derives it per GOP from the previous GOP: the smaller
+    /// its P / B pictures were relative to its IDR picture, the more
+    /// of the IDR's quality they inherited and the finer the next IDR
+    /// is coded (−6..=−2; −5 for the first GOP; smaller magnitudes for
+    /// GOPs under 12 pictures and none for an all-intra stream).
+    /// `Some(0)` codes every picture at the session QP.
+    pub i_qp_offset: Option<i32>,
 }
 
 impl SessionConfig {
+    /// Set [`SessionConfig::i_qp_offset`].
+    #[must_use]
+    pub fn with_i_qp_offset(mut self, v: Option<i32>) -> Self {
+        self.i_qp_offset = v;
+        self
+    }
+
+    /// Set [`SessionConfig::refs`].
+    #[must_use]
+    pub fn with_refs(mut self, v: u32) -> Self {
+        self.refs = v;
+        self
+    }
+
+    /// Set [`SessionConfig::effort`].
+    #[must_use]
+    pub fn with_effort(mut self, v: u8) -> Self {
+        self.effort = v;
+        self
+    }
+
     /// Set [`SessionConfig::monochrome`].
     #[must_use]
     pub fn with_monochrome(mut self, v: bool) -> Self {
@@ -112,6 +152,9 @@ impl SessionConfig {
             rate_control: SessionRateControl::ConstantQp(qp),
             recovery_point_sei: false,
             monochrome: false,
+            effort: 1,
+            refs: 1,
+            i_qp_offset: None,
         }
     }
 
@@ -126,6 +169,9 @@ impl SessionConfig {
             rate_control: SessionRateControl::Controlled(rc),
             recovery_point_sei: false,
             monochrome: false,
+            effort: 1,
+            refs: 1,
+            i_qp_offset: None,
         }
     }
 }
@@ -204,6 +250,38 @@ impl SessionFrame {
     }
 }
 
+/// Largest magnitude of the automatic IDR quantiser offset for a GOP
+/// of `gop_length` pictures: the fewer pictures inherit the IDR's
+/// quality, the less a finer IDR pays (none at all for an all-intra
+/// stream).
+fn auto_i_qp_offset_cap(gop_length: u32) -> i32 {
+    match gop_length {
+        0 | 1 => 0,
+        2..=3 => 2,
+        4..=6 => 3,
+        7..=11 => 4,
+        _ => 6,
+    }
+}
+
+/// Automatic IDR quantiser offset before any GOP has been measured.
+fn auto_i_qp_offset_start(gop_length: u32) -> i32 {
+    -auto_i_qp_offset_cap(gop_length).min(5)
+}
+
+/// Automatic IDR quantiser offset from the size of an average later
+/// picture of the previous GOP relative to its IDR picture.
+fn auto_i_qp_offset(later_over_idr: f64, gop_length: u32) -> i32 {
+    let magnitude = match later_over_idr {
+        r if r < 0.12 => 6,
+        r if r < 0.30 => 5,
+        r if r < 0.45 => 4,
+        r if r < 0.60 => 3,
+        _ => 2,
+    };
+    -magnitude.min(auto_i_qp_offset_cap(gop_length))
+}
+
 /// Retained state of the most recent reference picture.
 enum PrevPic {
     Idr(EncodedIdr),
@@ -273,6 +351,22 @@ pub struct EncoderSession {
     /// Most recent anchor reference picture (None before the first
     /// frame and right after construction).
     prev: Option<PrevPic>,
+    /// Interpolated luma planes of `prev`, built on first use.
+    prev_hp: OnceLock<HalfPel>,
+    /// Source luma of `prev` (coded size): macroblocks whose source
+    /// did not change since are skipped without analysis.
+    prev_src_y: Vec<u8>,
+    /// Current automatic IDR quantiser offset and the statistics of
+    /// the running GOP it is re-derived from.
+    auto_i_offset: i32,
+    gop_idr_bits: u64,
+    gop_later_bits: u64,
+    gop_later_count: u64,
+    /// Earlier anchors still in the §8.2.5.3 sliding window, most
+    /// recent first, with their interpolated planes.
+    older: VecDeque<(PrevPic, OnceLock<HalfPel>)>,
+    /// Active reference pictures for P pictures (level-capped).
+    refs: usize,
     /// Display-order pictures buffered since the last anchor
     /// (`b_frames > 0` only; at most `b_frames` entries).
     pending: Vec<PendingFrame>,
@@ -372,6 +466,15 @@ impl EncoderSession {
             ecfg.chroma_format_idc = 0;
             ecfg.profile_idc = 100;
         }
+        ecfg.effort = cfg.effort;
+        // §A.3.1 — the decoded picture buffer the level grants.
+        let pic_mbs = (geom.coded_width / 16) * (geom.coded_height / 16);
+        let dpb_frames = (crate::h264_decoder::max_dpb_mbs_for_level(ecfg.level_idc, false)
+            / pic_mbs)
+            .clamp(1, 16);
+        let refs = cfg.refs.clamp(1, dpb_frames);
+        ecfg.max_num_ref_frames = ecfg.max_num_ref_frames.max(refs);
+        let refs = refs as usize;
         if cfg.cabac {
             ecfg.cabac = true;
             ecfg.profile_idc = ecfg.profile_idc.max(77);
@@ -436,6 +539,14 @@ impl EncoderSession {
             dec_in_gop: 0,
             next_ref_frame_num: 0,
             prev: None,
+            prev_hp: OnceLock::new(),
+            prev_src_y: Vec::new(),
+            auto_i_offset: auto_i_qp_offset_start(cfg.gop_length),
+            gop_idr_bits: 0,
+            gop_later_bits: 0,
+            gop_later_count: 0,
+            older: VecDeque::new(),
+            refs,
             pending: Vec::new(),
             next_idr_pic_id: 0,
             threads: 1,
@@ -507,6 +618,43 @@ impl EncoderSession {
         qp: i32,
         row_budget_bits: Option<u64>,
     ) -> PrevPic {
+        // 8-bit 4:2:0: both entropy coders share one mode-decision
+        // core, so the reconstruction does not depend on the coder.
+        if self.enc.uni_supported() {
+            let (cabac, effort) = (self.cfg.cabac, self.cfg.effort.min(2));
+            return if is_idr {
+                PrevPic::Idr(self.enc.uni_idr(frame, qp, row_budget_bits, cabac, effort))
+            } else {
+                let prev = self.prev.as_ref().expect("P frame requires a reference");
+                // RefPicList0: the retained anchors, most recent first.
+                let (w, h) = (
+                    self.geom.coded_width as usize,
+                    self.geom.coded_height as usize,
+                );
+                let threads = self.enc.config().threads;
+                let mut refs = Vec::with_capacity(1 + self.older.len());
+                for (pic, hp) in std::iter::once((prev, &self.prev_hp))
+                    .chain(self.older.iter().map(|(p, hp)| (p, hp)))
+                {
+                    let r = pic.as_ref();
+                    let hp = hp.get_or_init(|| {
+                        crate::encoder::uni::picture::interpolate(r.recon_y, w, h, threads)
+                    });
+                    refs.push((r, hp));
+                }
+                PrevPic::P(self.enc.uni_p(
+                    frame,
+                    &refs,
+                    &self.prev_src_y,
+                    frame_num,
+                    poc_lsb,
+                    qp,
+                    row_budget_bits,
+                    cabac,
+                    effort,
+                ))
+            };
+        }
         if is_idr {
             // Round 430 — rate-controlled sessions row-modulate IDR
             // pictures too (they are the largest of a CBR GOP; a
@@ -641,7 +789,7 @@ impl EncoderSession {
                 v,
             };
             let (sf, pic) = self.encode_au(&frame, SessionFrameKind::Idr, d, None, None);
-            self.prev = pic;
+            self.set_prev(pic, true, y);
             out.push(sf);
         } else if self.cfg.b_frames == 0 {
             let frame = YuvFrame {
@@ -652,7 +800,7 @@ impl EncoderSession {
                 v,
             };
             let (sf, pic) = self.encode_au(&frame, SessionFrameKind::P, d, None, None);
-            self.prev = pic;
+            self.set_prev(pic, false, y);
             out.push(sf);
         } else {
             self.pending.push(PendingFrame {
@@ -746,8 +894,30 @@ impl EncoderSession {
             );
             out.push(sf);
         }
-        self.prev = Some(anchor_pic);
+        let idr = matches!(anchor_pic, PrevPic::Idr(_));
+        self.set_prev(Some(anchor_pic), idr, &anchor.y);
         out
+    }
+
+    /// Install the anchor just coded as the most recent reference;
+    /// the previous one moves into the sliding window (an IDR empties
+    /// it, §8.2.1).
+    fn set_prev(&mut self, pic: Option<PrevPic>, is_idr: bool, src_y: &[u8]) {
+        let Some(pic) = pic else {
+            return;
+        };
+        self.prev_src_y.clear();
+        self.prev_src_y.extend_from_slice(src_y);
+        let old = self.prev.replace(pic);
+        let old_hp = std::mem::take(&mut self.prev_hp);
+        if is_idr {
+            self.older.clear();
+        } else if let Some(old) = old
+            && self.refs > 1
+        {
+            self.older.push_front((old, old_hp));
+            self.older.truncate(self.refs - 1);
+        }
     }
 
     /// Encode ONE access unit (any kind) with the session's SEI
@@ -846,10 +1016,16 @@ impl EncoderSession {
             .map(|rc| (rc.plan_frame(rc_kind), rc.config().max_qp));
         let (pic, qp_used, filler_bits) = match rc_plan {
             None => {
-                let qp = match self.cfg.rate_control {
+                let mut qp = match self.cfg.rate_control {
                     SessionRateControl::ConstantQp(q) => q,
                     SessionRateControl::Controlled(_) => unreachable!(),
                 };
+                // The IDR picture is the root of every prediction
+                // chain of its GOP: it is coded finer than the P
+                // pictures (see `SessionConfig::i_qp_offset`).
+                if is_idr && self.enc.uni_supported() {
+                    qp = (qp + self.cfg.i_qp_offset.unwrap_or(self.auto_i_offset)).clamp(0, 51);
+                }
                 // A constant-QP picture may have been coded already
                 // (the B pictures of a mini-GOP under a thread budget).
                 let pic = precoded.unwrap_or_else(|| {
@@ -890,6 +1066,22 @@ impl EncoderSession {
         };
 
         let payload_bits = sei_bits + 8 * au_annex_b(&pic).len() as u64;
+        // GOP statistics for the automatic I / P quantiser offset: how
+        // large an average later picture is relative to the IDR tells
+        // how much of the IDR's quality the GOP inherits.
+        if is_idr {
+            if self.gop_later_count >= 4 && self.gop_idr_bits > 0 {
+                let ratio = self.gop_later_bits as f64
+                    / (self.gop_later_count as f64 * self.gop_idr_bits as f64);
+                self.auto_i_offset = auto_i_qp_offset(ratio, self.cfg.gop_length);
+            }
+            self.gop_idr_bits = payload_bits;
+            self.gop_later_bits = 0;
+            self.gop_later_count = 0;
+        } else {
+            self.gop_later_bits += payload_bits;
+            self.gop_later_count += 1;
+        }
         let mut annex_b = match &sei_nal {
             // §7.4.1.2.3 — the SEI precedes the slices of its AU
             // (after SPS/PPS on IDR frames).

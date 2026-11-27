@@ -263,6 +263,106 @@ impl HalfPel {
         ))
     }
 
+    /// True when the `w` x `h` prediction whose top-left sample sits at
+    /// the quarter-sample position `(qx, qy)` (reference coordinates)
+    /// lies inside the padded planes.
+    pub(crate) fn covers(&self, qx: i32, qy: i32, w: usize, h: usize) -> bool {
+        let x = (qx >> 2) + self.pad as i32;
+        let y = (qy >> 2) + self.pad as i32;
+        x >= 0 && y >= 0 && x as usize + w < self.stride && y as usize + h < self.rows
+    }
+
+    /// The two source rows (second one only for the averaged
+    /// positions) of the prediction at quarter-sample `(qx, qy)`.
+    #[inline]
+    fn sources(&self, qx: i32, qy: i32) -> (&[u8], Option<&[u8]>) {
+        let x = ((qx >> 2) + self.pad as i32) as usize;
+        let y = ((qy >> 2) + self.pad as i32) as usize;
+        let (first, second) = terms((qx & 3) as u8, (qy & 3) as u8);
+        let at = |t: Term| &self.plane(t.0)[(y + t.2) * self.stride + x + t.1..];
+        (at(first), second.map(at))
+    }
+
+    /// Write the §8.4.2.2.1 `w` x `h` luma prediction at quarter-sample
+    /// position `(qx, qy)` into `out` (row stride `out_stride`). The
+    /// position must be covered ([`Self::covers`]).
+    pub(crate) fn predict(
+        &self,
+        qx: i32,
+        qy: i32,
+        w: usize,
+        h: usize,
+        out: &mut [u8],
+        out_stride: usize,
+    ) {
+        debug_assert!(self.covers(qx, qy, w, h));
+        let (pa, pb) = self.sources(qx, qy);
+        match pb {
+            None => {
+                for r in 0..h {
+                    out[r * out_stride..][..w].copy_from_slice(&pa[r * self.stride..][..w]);
+                }
+            }
+            Some(pb) => {
+                for r in 0..h {
+                    let a = &pa[r * self.stride..][..w];
+                    let b = &pb[r * self.stride..][..w];
+                    for ((o, &a), &b) in out[r * out_stride..][..w].iter_mut().zip(a).zip(b) {
+                        *o = ((u16::from(a) + u16::from(b) + 1) >> 1) as u8;
+                    }
+                }
+            }
+        }
+    }
+
+    /// SAD between the `w` x `h` source block at `(sx, sy)` and the
+    /// prediction at quarter-sample position `(qx, qy)` (covered).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn sad_rect(
+        &self,
+        src: &[u8],
+        src_stride: usize,
+        sx: usize,
+        sy: usize,
+        qx: i32,
+        qy: i32,
+        w: usize,
+        h: usize,
+    ) -> u32 {
+        debug_assert!(self.covers(qx, qy, w, h));
+        let (pa, pb) = self.sources(qx, qy);
+        let mut sad = 0u32;
+        match pb {
+            None => {
+                for r in 0..h {
+                    let s = &src[(sy + r) * src_stride + sx..][..w];
+                    let a = &pa[r * self.stride..][..w];
+                    sad += s
+                        .iter()
+                        .zip(a)
+                        .map(|(&s, &a)| u32::from(s.abs_diff(a)))
+                        .sum::<u32>();
+                }
+            }
+            Some(pb) => {
+                for r in 0..h {
+                    let s = &src[(sy + r) * src_stride + sx..][..w];
+                    let a = &pa[r * self.stride..][..w];
+                    let b = &pb[r * self.stride..][..w];
+                    sad += s
+                        .iter()
+                        .zip(a.iter().zip(b))
+                        .map(|(&s, (&a, &b))| {
+                            let p = ((u16::from(a) + u16::from(b) + 1) >> 1) as u8;
+                            u32::from(s.abs_diff(p))
+                        })
+                        .sum::<u32>();
+                }
+            }
+        }
+        sad
+    }
+
     fn plane(&self, s: Src) -> &[u8] {
         match s {
             Src::G => &self.g,

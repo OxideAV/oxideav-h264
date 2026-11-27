@@ -130,14 +130,14 @@ fn cqp_cavlc_single_idr() {
         &[("rc", "cqp"), ("qp", "26")],
         8,
         &[
-            (760, 0x35a5a528bea68dc7),
-            (389, 0xad5e3bccc027dc0a),
-            (490, 0xeb987d439adb8fc0),
-            (501, 0x7b88b5992e47de46),
-            (482, 0x916f7c555c4e5fa3),
-            (522, 0x27d0a5968ac2dfd6),
-            (503, 0x816f159daa42b4f2),
-            (506, 0xf8bded85dd1821c1),
+            (1013, 0xf2a3eaf286320517),
+            (491, 0xd5c9c43a5f2a8cf1),
+            (515, 0xbb1d01c8aa3a80a7),
+            (490, 0x3b95b5c75aa45fe4),
+            (448, 0x2e222d0d7fa2a021),
+            (530, 0x8b248a748504097a),
+            (471, 0x302409ddb11a6097),
+            (493, 0x9cec0c38fbf8f539),
         ],
     );
 }
@@ -149,14 +149,14 @@ fn cqp_cabac_single_idr() {
         &[("rc", "cqp"), ("qp", "30"), ("cabac", "true")],
         8,
         &[
-            (487, 0xd5258717e8d0c609),
-            (336, 0xc125b360fc84b539),
-            (356, 0xe7ab93e04c28256d),
-            (412, 0xa45caf984b060cc0),
-            (369, 0x3572038d7e1b19f4),
-            (401, 0xb656725339080fe4),
-            (411, 0x2a53e5df23556dae),
-            (471, 0xff459ebcc61a0f3a),
+            (674, 0xf7bc486bb972ea59),
+            (337, 0xcea1f3307aac5053),
+            (321, 0xa46e9b3903a3f308),
+            (288, 0x3429bac0dafeb5bf),
+            (309, 0x0ef2bf1a9b43d739),
+            (358, 0x1327f40e9acdbf28),
+            (290, 0xe0906aad80b8353d),
+            (343, 0xf457b17e40c5c6c8),
         ],
     );
 }
@@ -173,15 +173,15 @@ fn cqp_cabac_b_frames_single_idr() {
         ],
         9,
         &[
-            (577, 0x1906db5b6bf26316),
-            (551, 0x85bc1ad9f95f45b4),
-            (412, 0x0d3733d167a4dfcf),
-            (433, 0x019d8aec8fe5c44f),
-            (603, 0xde909f8e713a8773),
-            (415, 0xe3f458deb76d1342),
-            (482, 0x425f411ee02eff4a),
-            (616, 0x9a89c6c496a2cb1f),
-            (366, 0xd8bfe0df3424bc4f),
+            (690, 0xf82937715b62d35f),
+            (464, 0xada2e9b3462b5a3e),
+            (407, 0x7da78c04b1996bdf),
+            (425, 0x23e16f53de50ca18),
+            (358, 0x8cfc04d653812c50),
+            (438, 0xd7793dc82abcc326),
+            (510, 0xc3c394bbf60e6ede),
+            (256, 0xee573c2489c32266),
+            (367, 0x6aa53147817e2bb1),
         ],
     );
 }
@@ -193,16 +193,16 @@ fn cbr_cavlc_single_idr() {
         &[("rc", "cbr"), ("bitrate", "400000")],
         10,
         &[
-            (1355, 0x2e7e32c79c4e78b7),
-            (653, 0x050a908f58028a6d),
-            (1009, 0xb77130bbff51a0df),
-            (1226, 0x88defac6e55fc547),
-            (1243, 0xcfcde3e2af7ccb28),
-            (1298, 0xa7336b6defdb6bd1),
-            (1392, 0x51b46195a33eecd7),
-            (1326, 0x0e62d707c5037d53),
-            (1373, 0xf25ef670b1cb226b),
-            (1340, 0x116a415878da3551),
+            (1414, 0xa89e330888e9503e),
+            (848, 0x2f00dcc3e259d1c7),
+            (982, 0xac38ddfcdf8bb241),
+            (1203, 0x47f7e17a17339f83),
+            (1214, 0x5fff7d7fc0cf633a),
+            (1329, 0x7841c9556143a836),
+            (1165, 0x271f032289b8b552),
+            (1293, 0x9094227c7d7d0070),
+            (1320, 0x07e4983f94d26a35),
+            (1294, 0xd0b6a60d7b881f39),
         ],
     );
 }
@@ -219,16 +219,16 @@ fn vbr_cabac_b_frames_single_idr() {
         ],
         10,
         &[
-            (1139, 0x450571cd817304bb),
-            (930, 0x0d7dd118c54f8117),
-            (491, 0xb5005ab680eb7673),
-            (1252, 0x7f9cad4c0b99b1a8),
-            (649, 0x38c809a701564ca5),
-            (1205, 0x9c57b8bc3a92b972),
-            (659, 0x4f2d6ba933dcf312),
-            (1273, 0x1854344b36bc623f),
-            (733, 0xa9485d73ec34e854),
-            (951, 0x4166f6430991a254),
+            (1156, 0x8011528864829740),
+            (662, 0x07ff6a6840199ba4),
+            (481, 0x6e837d452930d188),
+            (564, 0xcc298911347b451a),
+            (619, 0xa866e50def528d52),
+            (889, 0x1d11185d3fa22548),
+            (690, 0xa3ea6a85c2550fa9),
+            (818, 0x69a055fa619ffdc4),
+            (924, 0x3265d7b50af6e507),
+            (1069, 0x95123addf1716ef0),
         ],
     );
 }
@@ -238,9 +238,9 @@ fn vbr_cabac_b_frames_single_idr() {
 /// digest) pairs. The second IDR onwards carries the rotated
 /// `idr_pic_id` (§7.4.3) and is covered by `integration_idr_pic_id`.
 const MULTI_PINS: [(usize, u64); 3] = [
-    (760, 0x35a5a528bea68dc7),
-    (658, 0x575f8149fb119709),
-    (358, 0x4ce51d28fb64e39b),
+    (721, 0xafe18a1f05f3b2a5),
+    (685, 0x52adaec447532a7b),
+    (431, 0x86e48b2ee02672c7),
 ];
 
 #[test]

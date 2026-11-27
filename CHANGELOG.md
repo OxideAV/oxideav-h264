@@ -7,6 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **One mode-decision core for the I and P pictures of the 8-bit
+  4:2:0 / 4:0:0 encoder** (`encoder::uni`; `EncoderSession` and the
+  registry encoder use it, the stateless `Encoder::encode_idr` /
+  `encode_p` entry points are unchanged). Analysis produces a decided
+  macroblock (class, partitions, vectors, intra modes, levels,
+  reconstruction); a CAVLC or a CABAC writer serialises it. Every
+  decision is `SSD + λ·bits` with the exact CAVLC length of the
+  candidate's macroblock layer as the rate, for both entropy coders —
+  so **`cabac=true` and `cabac=false` now reconstruct identical
+  pictures** (they used to differ by up to 2.3 dB in chroma: the CABAC
+  path had its own quantiser rounding, no intra macroblocks in P
+  pictures, a different trellis and the chroma-mode bug below). What
+  the core does that the two old paths did not:
+  - P pictures: P_Skip decided by cost against the coded alternatives,
+    P_L0_16x16 / 16x8 / 8x16 / P_8x8 chosen by search cost and then by
+    full cost, Intra_16x16 and Intra_4x4 as alternatives under both
+    entropy coders;
+  - motion search ranked by `distortion + λ·bits(mvd)` against the
+    §8.4.1.3 predictor of the partition, from the neighbours' /
+    co-located vectors, with SATD sub-sample refinement;
+  - **several reference pictures** (`refs`, default 3): per-macroblock
+    reference choice with `ref_idx_l0` in both entropy coders, sliding
+    window DPB capped by the level;
+  - Intra_4x4 with all nine modes per block and §8.3.1.2 neighbour
+    availability, Intra_16x16 with all four, intra chroma mode by SATD;
+  - rate-aware quantisation: a level of magnitude one is dropped when
+    `error² + λ·bits` falls, an 8x8 luma quadrant / the Intra_16x16 AC
+    / the chroma AC of a macroblock is left uncoded when that is
+    cheaper;
+  - constant-QP sessions code the IDR picture finer than the P
+    pictures (`i_qp_offset`, automatic by default).
+  Measured with `examples/rd_compare` (six clips, QP 18 / 24 / 30 /
+  36, 24-frame GOPs, Bjontegaard delta-rate against a black-box encoder
+  at its medium preset without B pictures): CABAC **+3.8 %** mean
+  (was +47 % .. +220 % per clip), CAVLC **+12.5 %**; streams decode
+  identically in our decoder and a black-box decoder. The pinned
+  streams of `integration_registry_bit_identity` are re-pinned.
+- Registry encoder options: `effort` (0 fastest, 1 default, 2
+  thorough), `refs` (1..=16, default 3), `i_qp_offset` (`auto` or
+  −12..=12). `SessionConfig::effort` / `refs` / `i_qp_offset`,
+  `EncoderConfig::effort`.
+- The registry encoder ignores option keys of a foreign namespace
+  (`mkv.*`, `mp4.*`, … — container track records a pipeline forwards)
+  and accepts its own as `h264.<key>`; unknown bare or `h264.` keys
+  are still an error.
+
 ### Fixed
 
 - CABAC intra chroma prediction mode selection compared each candidate
