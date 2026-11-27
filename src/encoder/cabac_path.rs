@@ -1255,8 +1255,8 @@ pub(super) fn pick_chroma_mode(
         let Some(pred_v) = predict_chroma_8x8(mode, recon_v, chroma_w, chroma_h, mb_x, mb_y) else {
             continue;
         };
-        let sad_u = sad_8x8(frame_u, chroma_w, mb_x, mb_y, &pred_u);
-        let sad_v = sad_8x8(frame_v, chroma_w, mb_x, mb_y, &pred_v);
+        let sad_u = sad_8x8(frame_u, chroma_w, mb_x * 8, mb_y * 8, &pred_u);
+        let sad_v = sad_8x8(frame_v, chroma_w, mb_x * 8, mb_y * 8, &pred_v);
         let sad = sad_u as u64 + sad_v as u64;
         if sad < best_sad {
             best_sad = sad;

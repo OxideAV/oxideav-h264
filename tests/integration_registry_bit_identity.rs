@@ -9,6 +9,10 @@
 //! including the second IDR's predecessor (the second IDR carries
 //! `idr_pic_id = 1` by design — see `integration_idr_pic_id`).
 //!
+//! Round 495 re-pinned the CABAC streams: the CABAC intra chroma
+//! prediction mode was being chosen against the wrong source block
+//! (macroblock coordinates used as sample coordinates).
+//!
 //! Round 490 re-pinned the P / B access units of the CABAC streams: the
 //! CABAC P coder gained P_8x8 (four vectors per macroblock), a mode
 //! decision this content takes on many macroblocks — the seven P
@@ -145,14 +149,14 @@ fn cqp_cabac_single_idr() {
         &[("rc", "cqp"), ("qp", "30"), ("cabac", "true")],
         8,
         &[
-            (498, 0xf307e374cbd227e7),
-            (337, 0x01f6474721305042),
-            (354, 0x23f3b3c2fdaac04c),
-            (409, 0x0c35f8ce22b2041a),
-            (368, 0x8a3885d0f5a46306),
-            (402, 0x29f85f551893eef9),
-            (411, 0x8ab1c6fa02dff555),
-            (470, 0x7155cce93a3ab05d),
+            (487, 0xd5258717e8d0c609),
+            (336, 0xc125b360fc84b539),
+            (356, 0xe7ab93e04c28256d),
+            (412, 0xa45caf984b060cc0),
+            (369, 0x3572038d7e1b19f4),
+            (401, 0xb656725339080fe4),
+            (411, 0x2a53e5df23556dae),
+            (471, 0xff459ebcc61a0f3a),
         ],
     );
 }
@@ -169,15 +173,15 @@ fn cqp_cabac_b_frames_single_idr() {
         ],
         9,
         &[
-            (589, 0x5de34e61ae9821e9),
-            (551, 0x98c3a3d8617df17a),
-            (412, 0x0961454709ec6b21),
-            (432, 0x945786c2b82defab),
-            (604, 0x046740bed1751367),
-            (413, 0x2fe9642991d9dcb3),
-            (480, 0x9c07f677798e21b1),
-            (617, 0xa640d7ce03ae725b),
-            (366, 0x0b3877da01698a31),
+            (577, 0x1906db5b6bf26316),
+            (551, 0x85bc1ad9f95f45b4),
+            (412, 0x0d3733d167a4dfcf),
+            (433, 0x019d8aec8fe5c44f),
+            (603, 0xde909f8e713a8773),
+            (415, 0xe3f458deb76d1342),
+            (482, 0x425f411ee02eff4a),
+            (616, 0x9a89c6c496a2cb1f),
+            (366, 0xd8bfe0df3424bc4f),
         ],
     );
 }
@@ -215,40 +219,50 @@ fn vbr_cabac_b_frames_single_idr() {
         ],
         10,
         &[
-            (1164, 0x6f1f70d59a12be72),
-            (933, 0xf7b2e5eed5334458),
-            (494, 0x2cee6fe9bd26c8b3),
-            (1250, 0x1fa79712bd5e1d25),
-            (651, 0x247dab31a4faffda),
-            (1206, 0xfe71288158456163),
-            (657, 0xeab11d762ca1a1c9),
-            (1279, 0x4aabb51f8735b784),
-            (739, 0x59f94ebea1549e10),
-            (954, 0x1ffecf0a339bbe96),
+            (1139, 0x450571cd817304bb),
+            (930, 0x0d7dd118c54f8117),
+            (491, 0xb5005ab680eb7673),
+            (1252, 0x7f9cad4c0b99b1a8),
+            (649, 0x38c809a701564ca5),
+            (1205, 0x9c57b8bc3a92b972),
+            (659, 0x4f2d6ba933dcf312),
+            (1273, 0x1854344b36bc623f),
+            (733, 0xa9485d73ec34e854),
+            (951, 0x4166f6430991a254),
         ],
     );
 }
 
-/// Multi-IDR streams: the first IDR access unit (and everything before
-/// the second IDR) is byte-identical to the pre-r475 stream; the
-/// second IDR onwards carries the rotated `idr_pic_id` (§7.4.3) and is
-/// covered by `integration_idr_pic_id`.
-#[test]
-fn multi_idr_streams_match_up_to_the_second_idr() {
-    let packets = encode(&[("rc", "cqp"), ("qp", "26"), ("gop", "1")], 4);
-    assert_eq!(packets[0].data.len(), 760);
-    assert_eq!(fnv(&packets[0].data), 0x35a5a528bea68dc7);
-    // The pre-r475 second IDR (idr_pic_id = 0) — must now differ.
-    assert_ne!(fnv(&packets[1].data), 0x79d375c0d7009506);
+/// Multi-IDR streams: the first IDR access unit of an all-intra CAVLC
+/// stream, and the first IDR + P of a CABAC stream, as (length,
+/// digest) pairs. The second IDR onwards carries the rotated
+/// `idr_pic_id` (§7.4.3) and is covered by `integration_idr_pic_id`.
+const MULTI_PINS: [(usize, u64); 3] = [
+    (760, 0x35a5a528bea68dc7),
+    (658, 0x575f8149fb119709),
+    (358, 0x4ce51d28fb64e39b),
+];
 
-    let packets = encode(
+#[test]
+fn multi_idr_streams_first_access_units() {
+    let intra = encode(&[("rc", "cqp"), ("qp", "26"), ("gop", "1")], 4);
+    let cabac = encode(
         &[("rc", "cqp"), ("qp", "26"), ("cabac", "true"), ("gop", "2")],
         5,
     );
+    let got = [
+        (intra[0].data.len(), fnv(&intra[0].data)),
+        (cabac[0].data.len(), fnv(&cabac[0].data)),
+        (cabac[1].data.len(), fnv(&cabac[1].data)),
+    ];
     if std::env::var_os("H264_PRINT_PINS").is_some() {
-        eprintln!("multi_idr cabac AU 1: {:#018x}", fnv(&packets[1].data));
+        eprintln!(
+            "multi_idr AU: {} {:#018x} {} {:#018x} {} {:#018x}",
+            got[0].0, got[0].1, got[1].0, got[1].1, got[2].0, got[2].1
+        );
     }
-    assert_eq!(fnv(&packets[0].data), 0x0cb5e96a2e29b263);
-    assert_eq!(fnv(&packets[1].data), 0x06cc464260177b5b);
-    assert_ne!(fnv(&packets[2].data), 0x69922236751d45c7);
+    assert_eq!(got, MULTI_PINS);
+    // Same input, different `idr_pic_id`: the IDR access units of the
+    // all-intra stream are not byte-identical.
+    assert_ne!(intra[0].data, intra[1].data);
 }

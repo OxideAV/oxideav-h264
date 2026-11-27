@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- CABAC intra chroma prediction mode selection compared each candidate
+  predictor against the wrong source block (macroblock coordinates were
+  passed where sample coordinates are expected), so the mode was
+  effectively arbitrary: on `testsrc2` 448x256 at QP 20 an all-intra
+  CABAC stream coded chroma at 49.4 dB where the CAVLC stream reached
+  50.2 dB, and spent 18 % more bytes. The two entropy coders now pick
+  the same chroma mode (34 569 bytes at 50.21 / 50.19 dB U / V against
+  40 853 bytes at 49.44 / 49.34 dB before).
+
+### Added
+
+- `examples/rd_compare`: rate-distortion harness. Encodes a raw 4:2:0
+  clip over a QP list, checks that our decoder and a black-box decoder
+  reconstruct every stream identically, reports bytes / per-plane PSNR /
+  time, and with `--ref` the size ratio at equal PSNR and the
+  Bjontegaard delta-rate against a black-box encoder.
+
 ### Added
 
 - `EncoderConfig::p_8x8` / `with_p_8x8` (default `true`): `false`
