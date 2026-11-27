@@ -565,10 +565,11 @@ Intra_16x16 mode fully coded, no early skip); `refs` 1..=16;
 **Method.** `examples/rd_compare clip.yuv W H --ref [key=value …]`
 encodes a raw clip at QP 16 / 20 / 24 / 28 / 32 / 36 with this
 encoder (24-picture GOPs, no B pictures, one thread), decodes each
-stream with our decoder **and** with `ffmpeg` and requires the two
-decodes to be byte-identical, then computes PSNR against the source
-from the summed squared error of all three planes (what `ffmpeg`'s
-`psnr` filter reports as average). The reference curve is
+stream with our decoder **and** with a black-box decoder
+(`ffmpeg -i stream.h264 -f rawvideo -pix_fmt yuv420p`) and requires
+the two decodes to be byte-identical, then computes PSNR against the
+source from the summed squared error of all three planes (the
+"average" of that tool's `psnr` filter). The reference curve is
 `ffmpeg -c:v libx264 -preset medium -threads 1 -bf 0 -g 24 -qp N`
 (High profile, CABAC, 8x8 transform — tools the Baseline / Main
 streams measured here do not have). "Ratio" is our bytes over the
