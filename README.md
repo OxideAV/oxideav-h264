@@ -260,8 +260,10 @@ encoder accepts every layout the crate's High-family encoder codes:
 `*P10Le` / `*P12Le` / `Gray10Le` / `Gray12Le` variants (declared on
 the registry descriptor so the Layer-2 gateway ladder sees them).
 8-bit 4:2:0 input keeps the Baseline / Main session — IDR / P / B,
-rate control, streams byte-identical to earlier releases
-(`integration_registry_bit_identity` pins them). **Grey input is coded
+rate control (`integration_registry_bit_identity` pins the streams;
+round 495 re-pinned them all — the I and P pictures of this path now
+come from the shared mode-decision core described under "Encoder
+efficiency"). **Grey input is coded
 4:0:0** (`chroma_format_idc = 0`: luma only, no chroma syntax — round
 488): `Gray8` through the same session under High (100, the lowest
 profile with a monochrome format) with CAVLC or CABAC, B pictures and
@@ -271,13 +273,12 @@ tool or `profile=high`, through `encoder::deep` (High 100 / High 10 /
 High 4:4:4 Predictive for 12 bit and lossless). The output layout is
 the grey format itself; `profile=baseline` / `main` keep the earlier
 carriage of `Gray8` as 4:2:0 with constant chroma. Measured (160x128
-synthetic, 3 intra pictures, QP 26): 4:0:0 19 706 B vs 19 959 B as
-4:2:0 under CAVLC (−1.3 %), 17 420 vs 17 436 B under CABAC; with P / B
-pictures the 4:0:0 mode decision was narrower than the 4:2:0 one when
-that was measured (+6 % CAVLC P, +2.5 % CABAC B on the same content);
-since round 490 the P modes are the same at every chroma format
-(P_8x8 and the Intra_16x16 fallback — see the P slices row), and what
-remains 4:2:0-only is B_8x8. Picture sizes need not be whole macroblocks on any path
+synthetic, 3 intra pictures, QP 26, round 495): 4:0:0 9 469 B vs
+9 511 B as 4:2:0 under CAVLC (−0.4 %), 7 707 vs 7 693 B under CABAC
+(the adaptive contexts code the never-changing chroma syntax at a
+fraction of a bit; the High-profile SPS of the 4:0:0 stream costs the
+difference). I and P pictures take the same decisions at 4:0:0 and
+4:2:0 (one core); what remains 4:2:0-only is B_8x8. Picture sizes need not be whole macroblocks on any path
 (§7.4.2.1.1 cropping — see the coding-tool table). Every other layout rides `encoder::deep::DeepSession`
 under the §A.2.4 – §A.2.7 minimum profile (High 100 / High 10 110 /
 High 4:2:2 122 / High 4:4:4 Predictive 244): IDR + P pictures
@@ -341,7 +342,7 @@ and rate control for the High-family layouts.
 
 | Coding tool | Scope | Notes |
 | ----------- | ----- | ----- |
-| **Rate control (r420, B pictures r443)** | CBR + capped VBR, CAVLC + CABAC GOPs — IDR/P chains AND `I B..B P` mini-GOP structures (`SessionConfig::b_frames` / registry `bframes`, 0..=16); MB-row delta-QP on every slice kind and both entropy paths | Non-normative feedback controller (`encoder::rate_control`): complexity-times-quantiser-step model (§8.5.9 doubles-every-6 anchor) over an Annex C-style leaky-bucket CPB, per-frame QP via §7.4.3 `slice_qp_delta` (single PPS; §9.3.1.1 CABAC ctx init at the resulting SliceQP_Y), VBV hard-cap re-encode retry, §7.3.2.7 filler NALs in CBR, and `Encoder::encode_p_rate_adaptive` MB-row modulation riding §7.4.5 `mb_qp_delta` (coded-residual-only emission + skip/cbp==0 inheritance mirrored decoder-exactly, deblock chain included). Measured (80x64 synthetic matrix, post-warmup): CBR drift-corrected payload error **0.0%** across smooth / texture / scene-cut signals with channel (payload+filler) conservation 0.0%; capped-VBR payload error **≤ 1.5%**; RD check — CBR lands **on** the fixed-QP anchor curve (43.94 dB vs 43.93 dB interpolated at equal rate). Registry encoder factory (`h264_encoder`) with `rc/qp/bitrate/max_bitrate/buffer_size/gop/cabac/bframes` options. **B pictures (r443)**: the controller models three frame kinds — per-kind complexity EWMAs feed a GOP-mix-normalised budget split that conserves the per-frame budget for any structure and settles a λ-scaled QP hierarchy (equal step I/P, non-reference B a constant +2 QP); the session buffers display order and emits mini-GOPs anchor-first with truncated pre-IDR tails, `pic_timing.dpb_output_delay` covers the one-frame reorder latency, and MB-row delta-QP modulation runs on the B paths too (`encode_b_rate_adaptive` / `encode_b_cabac_rate_adaptive`). Measured (`b_frames = 2`, post-warmup): CBR payload error 2.8% CAVLC / 1.1% CABAC, capped-VBR 0.04%; mean QPs I 17.0 ≤ P 18.0 < B 20.2; the CBR B-GOP encode lands 1.2 dB ABOVE the fixed-QP B-GOP anchor curve at equal rate. All rate-controlled streams (reordering, SEI + filler included) decode byte-exactly in our decoder and a black-box reference decoder |
+| **Rate control (r420, B pictures r443)** | CBR + capped VBR, CAVLC + CABAC GOPs — IDR/P chains AND `I B..B P` mini-GOP structures (`SessionConfig::b_frames` / registry `bframes`, 0..=16); MB-row delta-QP on every slice kind and both entropy paths | Non-normative feedback controller (`encoder::rate_control`): complexity-times-quantiser-step model (§8.5.9 doubles-every-6 anchor) over an Annex C-style leaky-bucket CPB, per-frame QP via §7.4.3 `slice_qp_delta` (single PPS; §9.3.1.1 CABAC ctx init at the resulting SliceQP_Y), VBV hard-cap re-encode retry, §7.3.2.7 filler NALs in CBR, and `Encoder::encode_p_rate_adaptive` MB-row modulation riding §7.4.5 `mb_qp_delta` (coded-residual-only emission + skip/cbp==0 inheritance mirrored decoder-exactly, deblock chain included). Measured (80x64 synthetic matrix, post-warmup): CBR drift-corrected payload error **0.0%** across smooth / texture / scene-cut signals with channel (payload+filler) conservation 0.0%; capped-VBR payload error **≤ 1.5%**; RD check (round 495) — CBR lands 1.4 dB **below** the fixed-QP anchor curve at equal rate on the IPP texture test (40.35 dB vs 41.74 dB) and 0.3 dB above it with `b_frames = 2`: the constant-QP sessions gained more from the round's finer IDR pictures than the controller's budget split reproduces (IDR pictures 5 QP finer than P since this round); it was on the curve before both changed. Registry encoder factory (`h264_encoder`) with `rc/qp/bitrate/max_bitrate/buffer_size/gop/cabac/bframes` options. **B pictures (r443)**: the controller models three frame kinds — per-kind complexity EWMAs feed a GOP-mix-normalised budget split that conserves the per-frame budget for any structure and settles a λ-scaled QP hierarchy (equal step I/P, non-reference B a constant +2 QP); the session buffers display order and emits mini-GOPs anchor-first with truncated pre-IDR tails, `pic_timing.dpb_output_delay` covers the one-frame reorder latency, and MB-row delta-QP modulation runs on the B paths too (`encode_b_rate_adaptive` / `encode_b_cabac_rate_adaptive`). Measured (`b_frames = 2`, post-warmup): CBR payload error 2.8% CAVLC / 1.1% CABAC, capped-VBR 0.04%; mean QPs I 17.0 ≤ P 18.0 < B 20.2; the CBR B-GOP encode lands 1.2 dB ABOVE the fixed-QP B-GOP anchor curve at equal rate. All rate-controlled streams (reordering, SEI + filler included) decode byte-exactly in our decoder and a black-box reference decoder |
 | P slices | CAVLC + CABAC | Integer + quarter-pel ME, P_Skip / P_L0_16x16 / P_8x8 (four P_L0_8x8 partitions, 4x4 or 8x8 transform) under both entropy coders at 4:0:0 / 4:2:0 / 4:2:2 / 4:4:4 (round 490: CAVLC P_8x8 beyond 4:2:0, CABAC P_8x8 at all — `integration_p8x8_chroma_formats`), Intra_16x16 fallback (CAVLC); **multi-reference (r453)**: per-MB `ref_idx_l0` te(v) election over the active list with refIdx-aware §8.4.1.3 mvp and §8.7.2.1 reference-identity deblock keys |
 | B slices | CAVLC + CABAC | Explicit B_L0/L1/Bi_16x16 / 16x8 / 8x16, per-cell mixed B_8x8, B_Skip, B_Direct_16x16 / 8x8 (§8.4.1.2.2 spatial + §8.4.1.2.3 temporal direct), default + explicit weighted bipred |
 | MV derivation | §8.4.1.3 | mvp median + C→D substitution, P_Skip MV, spatial/temporal direct mirrored on the encoder side |
@@ -350,6 +351,7 @@ and rate control for the High-family layouts.
 | **4:0:0 monochrome + separate colour planes (r448)** | High (100) 4:0:0; High 4:4:4 Predictive (244) with `separate_colour_plane_flag=1`, per-plane `EncoderConfig::colour_plane_id` | ChromaArrayType 0 luma-only coding on every path: I_16x16 / I_NxN (`write_i4x4_mb_mono`) / CABAC Intra_8x8 IDRs, P (P_Skip / P_L0_16x16), the full B mode set (B_Skip / B_Direct_16x16 spatial + temporal, 16x16 rows, 16x8 / 8x16 partitions), §8.6.4 8x8-transform trials, CAVLC + CABAC. `encoder::scp::encode_scp_sequence` assembles three per-plane encoders into whole `separate_colour_plane` streams (shared SPS/PPS, per-AU plane-ordered slices, IDR+P chains and IDR-B-P mini-GOPs). 4:0:0 streams byte-exact vs the black-box reference decoder; SCP gated by the §8.1 compositional identity |
 | **SP / SI switching pictures + data partitioning (r451)** | Extended (88), `encoder::sp` — primary SP (`sp_for_switch_flag=0`), switching SP (=1), SI pictures, single-NAL and §7.3.2.9 partitioned emission | Primary SP: all-`P_L0_16x16` zero-motion pictures whose residual inverts the eq. 8-416/8-428 dequants in the transform domain, §8.6-mirror recon, final quantised coefficient arrays retained as switching targets. Switching SP / SI: per block `cr = c_target − Q_QS(T(pred))` so the decoder's eq. 8-433/8-437 sums reproduce the primary picture's reconstruction BIT-EXACTLY from a different reference (or from Intra DC prediction with no reference); chroma DC rides eq. 8-440's additive level with the eq. 8-431 scale shown integral for QSC >= 6. I_PCM IDR anchor; mixed SP+I_PCM pictures and SI pictures also emit in data-partitioned dual form (A+B+C / A+B) byte-decode-identical to their single-NAL form |
 | **10 / 12 / 14-bit (r456 `encoder::deep`)** | High 10 (110), High 4:2:2 (122), High 4:4:4 Predictive (244) — `u16` sources at 4:2:0 / 4:2:2 / 4:4:4, CAVLC **and CABAC** I (Intra_16x16) + P (P_Skip / P_L0_16x16 / Intra_16x16 fallback), 8x8 transform (4:2:0 / 4:2:2), deblocking, **lossless** `qpprime_y_zero_transform_bypass` | §7.4.2.1.1 `bit_depth_luma_minus8`, §8.5.8 eq. 8-309 QP_Y (now `52 + 2*QpBdOffsetY` addend — round 349 fixed the >8-bit-only off-by-`QpBdOffsetY` bug that collapsed the dequant scale), §8.5.12 dequant at qP'=qP+`QpBdOffsetY`(=12), `1<<(bd-1)=512` predicted DC default, LE-u16 `yuv420p10le` plane packing — all wired end-to-end (`corpus_10_bit_high10_emits_full_range`: every sample legal 10-bit `0..1023`, luma genuinely spans the >8-bit range; `reconstruct::next_qp_y` spec-value tests at 8/10/12-bit). Round 410: the `10-bit-high10` fixture reference was regenerated (the old file was 50% conceal-fill) and the whole picture gates **byte-exact**, as do the new 5-frame `10-bit-high10-inter` (I/P/B), `10-bit-high422` and `10-bit-high444` GOP fixtures — the residual "right-column divergence" was the defective reference, not the decoder. The 10-bit 4:2:2 path needed one real fix: §8.5.11.2 eq. 8-328 chroma-DC dequant used qP where the spec says qPDC. **r451 — 12-/14-bit decode gated**: the SPS writer emits caller-selected bit depths and `integration_high_bit_depth` builds its own streams (all-I_PCM pictures — exact LE-u16 sample round-trips at ranges beyond the 10-bit ceiling — and Intra_16x16 DC pictures with coded luma/chroma DC residual through §8.5.10/§8.5.11/§8.5.12 at qP′ = 36/50), byte-exact against the black-box reference decoder at BOTH depths **r456 — the high-bit-depth ENCODER**: every stage runs the decoder's bit-depth-aware processes (QP′ = QP + QpBdOffset forward/inverse scaling extended past 51, §8.5.8 chroma QP with the −QpBdOffsetC clip, `1 << (BitDepth − 1)` intra DC defaults, Clip1 at depth, §8.4.2.2 interpolation at depth, §8.7 deblocking with α/β/tC0 scaled by `1 << (BitDepth − 8)`), QP_Y down to −QpBdOffsetY; **lossless** coding (SPS bypass flag at QP′Y == 0: §8.5.10/§8.5.11/§8.5.12 identities + §8.5.15 V/H DPCM on luma, chroma and 4:4:4 planes) reconstructs the source sample-for-sample (`lossless_interop` withholds the DPCM-triggering V/H modes: the black-box reference decoder skips the §8.5.2 step 3 / §8.5.4 step 3 Intra_16x16 + chroma DPCM — DC/Plane agree, V/H disagree, V/H agree once the DPCM is withheld — while our decoder is spec-literal). 14 gates (10/12/14-bit × 4:2:0/4:2:2/4:4:4 × CAVLC/CABAC, 8x8 transform, negative QP, lossless at 8..=14-bit) bit-exact in our decoder + byte-exact in the black-box reference decoder + PSNR-checked vs the source. A real defect fell out: the shared 4:2:2 chroma DC quantiser ran at qP instead of eq. 8-327's qP,DC = qP + 3 (every 4:2:2 stream since r27 carried chroma ~10 dB below luma; fixed, 30 → 42 dB), and the decoder's CABAC `coeff_abs_level_minus1` escape cap (14 leading ones, 8-bit-sized) rejected legal 12-/14-bit levels up to 2^21 — now 20. Fuzz: `mbaff_cabac_roundtrip` + `deep_roundtrip` round-trip targets |
+| Intra in P (sessions, r495) | Intra_16x16 + Intra_4x4, CAVLC and CABAC, 4:2:0 / 4:0:0 | `EncoderSession` / registry P pictures: both intra classes compete with the inter candidates by full cost under either entropy coder (`encoder::uni`). The row below is the stateless `Encoder::encode_p` / `encode_b` picture encoders |
 | Intra fallback in P / B | Intra_16x16, CAVLC, every chroma format | Per-MB Lagrangian RDO against the inter winner (`EncoderConfig::intra_in_inter`); 4:0:0 / 4:2:2 / 4:4:4 since round 490 (`integration_intra_fallback_chroma_formats`). The CABAC P / B coders have no intra alternative (I_NxN / I_PCM fallback deferred) |
 | Trellis quantisation (RDOQ) | §9.3.3.1.3 + §8.5.12 | CABAC paths. Default: the spatial-domain `D + λ·R` one-step-toward-zero lite pass on inter luma 4×4 (`EncoderConfig::trellis_quant`, opt-in on Intra_16x16 luma + chroma AC). **Full trellis (r453, `EncoderConfig::trellis_full`, opt-in)**: Viterbi over every last-significant position and {0, \|q\|−1, \|q\|} per coefficient with the eq. 9-23/9-24 `numDecodAbsLevelEq1/Gt1` context state, bin costs from the §9.3.1.1 initial states + Table 9-44 probabilities, sample-domain re-check against open-loop and lite. Measured (textured-motion P+B, QP 20..=36): P+B payload −1.1 % at ≤ 0.1 dB, QP-32 P slice −8 %; one QP-34 B slice grew 4 bytes vs open-loop, so lite stays default. Informative only — bitstream syntax unchanged |
 | **8x8 transform (High profile)** | `EncoderConfig::transform_8x8` — CAVLC **and CABAC** I/P/B at every chroma format (r397 closed the CAVLC 4:2:2/4:4:4 inter legs) | §8.6.4 forward 8x8 transform + §8.5.13.1 quantiser (`MF8x8 = round(2^18 / normAdjust8x8 · 64 / (p_i · p_j))` at `qBits8 = 22 + qP/6`, `p` the squared norm of the inverse basis row — 8, 289/32 or 5; round 488 added the `64 / (p_i · p_j)` class factor, without which rows / columns 2 and 6 were coded at 39 %..71 % of their value), Table 8-14 8x8 zig-zag, §7.4.5.3.3 four-4x4 CAVLC split. SPS auto-promotes to High (100); PPS codes the §7.3.2.2 tail (`transform_8x8_mode_flag = 1`). **Intra**: per-MB 3-way RDO (I_16x16 / I_4x4 / I_8x8 — all 9 §8.3.2 Intra_8x8 modes with the §8.3.2.1 eq. 8-73 pred-mode derivation mirrored encoder-side). **Inter**: per-MB 8x8-vs-4x4 luma-residual trial on P_L0_16x16 and every coded B shape; the §7.3.5 second-gate flag is coded on all qualifying writers. §8.7 deblock mirrors the 8x8 internal-edge skip. **CABAC (r385)**: `encode_idr_cabac` trials Intra_8x8 (§9.3.3.1.1.10 `transform_size_8x8_flag` at ctxIdxOffset 399 + §7.3.5.3.3 blockCat-5 64-coefficient residuals, Table 9-43 significance maps, CBF suppressed at 4:2:0); `encode_p_cabac` / `encode_b_cabac` code the second-gate flag on every coded MB with `cbp_luma > 0` and emit blockCat-5 residuals when the 8x8 trial wins. **4:2:2 (r385)**: the 3-way RDO runs at High 4:2:2 (profile 122, `write_i8x8_mb_chroma` + the mandatory I_NxN zero-flag). **4:4:4 (r385)**: all-Intra_8x8 IDR with §8.3.4.5 chroma-coded-like-luma 8x8 (per-plane §9.2.1.1 nC via `derive_nc_plane_luma_like`); a decoder fix landed alongside — the CAVLC 4:4:4 8x8 Cb/Cr plane residual is now §7.4.5.3.3-interleaved at parse (previously scrambled). All paths bit-exact self-roundtrip + black-box reference-decoder interop (`integration_i8x8_encoder.rs` 12 gates + `integration_i8x8_cabac.rs` 6 gates). **r388**: CABAC 4:2:2 IDR (8-coefficient ChromaDCLevel under the eq. (9-22) NumC8x8=2 contexts, 2x4 chroma-AC grid, transform_8x8 allowed) and CABAC 4:4:4 Intra_8x8 (blockCat-9/13 chroma residuals, explicit cat-5/9/13 `coded_block_flag` with the §9.3.3.1.1.9 neighbouring-8x8-block cond terms) landed, plus the **4:4:4 I_16x16-vs-Intra_8x8 RDO** (CAVLC: two-way trial with 3-plane SSD + real bits; CABAC: luma-cost trial) with real per-plane nC on the mixed-shape streams. **r391**: the 4:4:4 **I_4x4 leg** landed — the CAVLC 4:4:4 IDR trial is now two-way I_16x16 / Intra_4x4 (three-way + Intra_8x8 under `transform_8x8`); §8.3.4.5 chroma-as-luma 4x4 emit with per-plane §9.2.1.1 nC, both transform-size flag values in one stream, dual-decoder bit-exact (`integration_i4x4_444_encoder.rs`) |
@@ -492,6 +494,169 @@ deblocking 15 %, residual add and inverse transform 7 %, motion vector
 derivation and neighbour lookups 9 %, the rest (intra prediction,
 slice-data bookkeeping, allocation) below 5 % each — no single stage
 dominates.
+
+### Encoder efficiency
+
+Round 495 measured the 8-bit 4:2:0 encoder against a black-box
+encoder and rebuilt how I and P pictures are decided
+(`encoder::uni`, used by `EncoderSession` and the registry encoder).
+
+**One decision core, two entropy writers.** Analysis turns a
+macroblock into a decided record — class, partitioning, vectors,
+reference indices, intra modes, quantised levels, reconstruction —
+and a CAVLC or a CABAC writer serialises it. Every decision compares
+`SSD + λ·bits` (luma and chroma), `bits` being the exact §9.2 CAVLC
+length of the candidate's macroblock layer for both coders. The
+entropy coder therefore takes no part in the decisions:
+**`cabac=true` and `cabac=false` reconstruct identical pictures** at
+every option setting (`encoder::uni::tests`,
+`integration_encoder_decisions`: 72 option combinations). Before,
+the two paths had their own quantiser rounding, mode sets and trellis
+(and the CABAC path picked the intra chroma mode against the wrong
+source block), which put CABAC chroma 1.5–2.3 dB below CAVLC at the
+same QP.
+
+What is decided, and how:
+
+* **P_Skip** against the coded alternatives by cost; taken without
+  analysis only when the residual vanishes at a zero inferred vector
+  and the source block is unchanged from the previous picture.
+* **Partitions**: P_L0_16x16, 16x8, 8x16, P_8x8 (four 8x8), ranked by
+  search cost, the best two fully coded; an inter macroblock is also
+  costed with no residual at all.
+* **Motion search**: `distortion + λ·bits(mvd)` against the §8.4.1.3
+  predictor of the partition; start vectors from the neighbours and
+  the co-located macroblock, scaled to the temporal distance of the
+  reference searched; coarse probe at 8 / 4 / 2 samples when the
+  start is poor, whole-sample descent, half-sample (SAD) and
+  quarter-sample (SATD) refinement, and finally the start vectors at
+  their exact sub-sample positions (a neighbour's vector that
+  predicts as well is cheaper to code — worth 2–3 BD-rate points on
+  the pans).
+* **Several reference pictures** (`refs`, default 3, capped by the
+  level's DPB): each macroblock picks its reference by 16x16 search
+  cost, `ref_idx_l0` under both coders, §8.2.5.3 sliding window.
+  With motion that is a fraction of a sample per picture an older
+  reference lines up on whole samples: on the two pan clips below
+  `refs=1` costs 15 and 25 BD-rate points more than the default
+  (+16.2 % / +24.2 % against +1.2 % / −1.1 %, QP 18..36).
+* **Intra**: Intra_4x4 (nine modes per block, §8.3.1.2 neighbour
+  availability) and Intra_16x16 (four modes), chroma mode by SATD;
+  in P pictures both compete with the inter candidates.
+* **Quantisation**: rounding offsets 0.46 (intra) / 0.33 (inter) of a
+  step, then rate-aware level decisions against the CAVLC length — a
+  level of magnitude one is dropped when `error² + λ·bits` falls; an
+  8x8 luma quadrant, the Intra_16x16 AC, the chroma AC are left
+  uncoded when that is cheaper. `λ = 0.10·Qstep²` (high-resolution
+  theory gives `ln 2 / 6 ≈ 0.116`; 0.10 is the optimum of a sweep).
+* **IDR pictures are coded finer than P pictures** in constant-QP
+  sessions (`i_qp_offset`: `auto` = −6..−2 chosen per GOP from how
+  large the previous GOP's later pictures were relative to its IDR,
+  −5 for the first GOP, less for GOPs under 12 pictures, none for
+  all-intra; or an explicit −12..=12). Rate-controlled sessions give
+  the IDR 5 QP in the budget split.
+
+Options (registry / `SessionConfig`): `effort` 0 (one vector per
+macroblock, SAD refinement, plain quantiser), 1 (default), 2 (SATD at
+both sub-sample stages, all four partitionings fully coded, every
+Intra_16x16 mode fully coded, no early skip); `refs` 1..=16;
+`i_qp_offset`.
+
+**Method.** `examples/rd_compare clip.yuv W H --ref [key=value …]`
+encodes a raw clip at QP 16 / 20 / 24 / 28 / 32 / 36 with this
+encoder (24-picture GOPs, no B pictures, one thread), decodes each
+stream with our decoder **and** with `ffmpeg` and requires the two
+decodes to be byte-identical, then computes PSNR against the source
+from the summed squared error of all three planes (what `ffmpeg`'s
+`psnr` filter reports as average). The reference curve is
+`ffmpeg -c:v libx264 -preset medium -threads 1 -bf 0 -g 24 -qp N`
+(High profile, CABAC, 8x8 transform — tools the Baseline / Main
+streams measured here do not have). "Ratio" is our bytes over the
+reference's bytes at our PSNR (log-linear interpolation of the
+reference curve); BD-rate is the Bjontegaard delta over the whole QP
+range. Clips: 48 frames 448x256 of lavfi `mandelbrot` and `testsrc2`
+(the two of issue #30), `gradients` with temporal noise, a
+pan-and-zoom and a static scene with a moving object (both over a
+blurred fractal still), `life` (cellular automaton, blurred), and 24
+frames of a 1280x720 pan with temporal noise.
+
+BD-rate against the reference (negative = fewer bytes than the
+reference at equal PSNR), before (r494 `master`) → after:
+
+| clip | CAVLC before | CAVLC after | CABAC before | CABAC after |
+| ---- | ---: | ---: | ---: | ---: |
+| mandelbrot 448x256 | +45.2 % | +13.8 % | +35.1 % | +5.1 % |
+| testsrc2 448x256 | +48.3 % | +13.9 % | +46.7 % | +4.1 % |
+| noisy 448x256 | +48.0 % | -31.6 % | +43.8 % | -38.7 % |
+| panzoom 448x256 | +88.8 % | +8.5 % | +109.4 % | +0.9 % |
+| static obj 448x256 | +75.5 % | +5.5 % | +66.3 % | +0.2 % |
+| life 448x256 | +35.2 % | +14.4 % | +26.4 % | +7.2 % |
+| pan 1280x720 | +127.4 % | +9.5 % | +220.2 % | -2.5 % |
+| mean | +66.9 % | +4.9 % | +78.3 % | -3.4 % |
+
+Bytes, PSNR and ratio at QP 20 (the reference column is its own QP 20
+point):
+
+| clip, coder | before: bytes, PSNR, ratio | after: bytes, PSNR, ratio | reference: bytes, PSNR |
+| ---- | ---- | ---- | ---- |
+| mandelbrot 448x256, CAVLC | 451960 B, 46.99 dB, x1.35 | 409890 B, 47.74 dB, x1.12 | 379813 B, 48.11 dB |
+| mandelbrot 448x256, CABAC | 413939 B, 46.50 dB, x1.30 | 387313 B, 47.74 dB, x1.06 | 379813 B, 48.11 dB |
+| testsrc2 448x256, CAVLC | 258094 B, 51.00 dB, x1.49 | 222459 B, 52.48 dB, x1.18 | 197923 B, 53.35 dB |
+| testsrc2 448x256, CABAC | 236960 B, 49.40 dB, x1.51 | 202107 B, 52.48 dB, x1.07 | 197923 B, 53.35 dB |
+| noisy 448x256, CAVLC | 83508 B, 45.26 dB, x1.42 | 41967 B, 45.15 dB, x0.84 | 407206 B, 46.61 dB |
+| noisy 448x256, CABAC | 55555 B, 45.24 dB, x0.97 | 37176 B, 45.15 dB, x0.74 | 407206 B, 46.61 dB |
+| panzoom 448x256, CAVLC | 125741 B, 50.35 dB, x1.58 | 97527 B, 50.90 dB, x1.10 | 87052 B, 50.82 dB |
+| panzoom 448x256, CABAC | 122020 B, 50.04 dB, x1.62 | 91564 B, 50.90 dB, x1.04 | 87052 B, 50.82 dB |
+| static obj 448x256, CAVLC | 49410 B, 49.58 dB, x1.58 | 42658 B, 52.44 dB, x1.05 | 38438 B, 51.77 dB |
+| static obj 448x256, CABAC | 44143 B, 49.36 dB, x1.44 | 40764 B, 52.44 dB, x1.00 | 38438 B, 51.77 dB |
+| life 448x256, CAVLC | 726784 B, 42.22 dB, x1.33 | 701013 B, 43.18 dB, x1.14 | 636339 B, 43.43 dB |
+| life 448x256, CABAC | 652300 B, 41.59 dB, x1.28 | 667874 B, 43.18 dB, x1.08 | 636339 B, 43.43 dB |
+| pan 1280x720, CAVLC | 370650 B, 47.36 dB, x1.48 | 279944 B, 47.46 dB, x1.03 | 254565 B, 47.40 dB |
+| pan 1280x720, CABAC | 392450 B, 47.23 dB, x1.68 | 260218 B, 47.46 dB, x0.95 | 254565 B, 47.40 dB |
+
+The four cells of issue #30 went from 1.35 / 1.30 / 1.49 / 1.51 to
+**1.12 / 1.06 / 1.18 / 1.07** times the reference; the CABAC streams
+are within 10 %, the CAVLC ones are not (CAVLC against a CABAC
+reference: the same decisions cost 8–9 % more bytes in CAVLC). The
+`noisy` clip is an outlier in our favour: the reference spends ten
+times the bytes there on reproducing the noise.
+
+Intra pictures alone (`--gop 1`, first frames of five of the clips)
+are at parity under CABAC (+0.2 % BD-rate) and +8.7 % under CAVLC; the remaining distance is
+in P pictures. Not done on this path: the 8x8 transform with
+Intra_8x8 (High profile; they exist on the `encoder::deep` path),
+partitions below 8x8, a trellis over all levels, and B pictures —
+`bframes > 0` still codes its B pictures through the older
+per-entropy-coder paths, which at 1080p makes a `bframes=2` stream
+larger and six times slower than the IPP stream (253 137 vs 282 600
+bytes, 0.26 s vs 1.53 s for six frames).
+
+Every stream of the round's option matrix — 328 option sets x 3 QPs
+over four clips (448x256, 250x142, 66x34; `cabac` x `effort` x `refs`
+x `gop`, `i_qp_offset`, `bframes` 1..3, threads, CBR / VBR) — decodes
+byte-identically in our decoder and in the black-box decoder
+(984 / 984).
+
+Milliseconds per frame at QP 20 on one thread (same runs; the
+reference's figure includes its process start):
+
+| clip | CAVLC before | CAVLC after | CABAC before | CABAC after | reference |
+| ---- | ---: | ---: | ---: | ---: | ---: |
+| mandelbrot 448x256 | 13.0 | 10.3 | 9.0 | 10.9 | 4.1 |
+| testsrc2 448x256 | 10.7 | 3.6 | 7.3 | 4.1 | 2.1 |
+| noisy 448x256 | 10.5 | 8.6 | 6.8 | 8.7 | 3.4 |
+| panzoom 448x256 | 11.2 | 6.2 | 8.4 | 6.4 | 1.8 |
+| static obj 448x256 | 12.8 | 1.3 | 7.4 | 1.3 | 0.8 |
+| life 448x256 | 19.4 | 11.2 | 10.1 | 12.3 | 5.3 |
+| pan 1280x720 | 93.1 | 63.8 | 52.5 | 65.0 | 10.1 |
+
+The decisions are serial per picture: a thread budget speeds up the
+reference interpolation and B pictures only. On one thread the core
+is faster than the round-490 encoder was on eight (1920x1080
+`testsrc2`, 6 frames, QP 26: 0.25 s CAVLC, 0.26 s CABAC, against
+0.85 s / 0.43 s in the threading table below, which describes the
+older paths still used for B pictures and the stateless picture
+encoders).
 
 ### Encoder speed
 

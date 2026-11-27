@@ -40,12 +40,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     cheaper;
   - constant-QP sessions code the IDR picture finer than the P
     pictures (`i_qp_offset`, automatic by default).
-  Measured with `examples/rd_compare` (six clips, QP 18 / 24 / 30 /
-  36, 24-frame GOPs, Bjontegaard delta-rate against a black-box encoder
-  at its medium preset without B pictures): CABAC **+3.8 %** mean
-  (was +47 % .. +220 % per clip), CAVLC **+12.5 %**; streams decode
-  identically in our decoder and a black-box decoder. The pinned
-  streams of `integration_registry_bit_identity` are re-pinned.
+  Measured with `examples/rd_compare` (seven clips, QP 16..36,
+  24-picture GOPs, Bjontegaard delta-rate against a black-box encoder
+  at its medium preset without B pictures, both decodes
+  byte-identical): CABAC −3.4 % mean (was +78 %; +7.2 % on the worst
+  clip, was +220 %), CAVLC +4.9 % (was +67 %). The four cells of
+  issue #30 (QP 20, bytes at equal PSNR over the reference's):
+  mandelbrot CAVLC 1.35 → 1.12, CABAC 1.30 → 1.06; testsrc2 CAVLC
+  1.49 → 1.18, CABAC 1.51 → 1.07. Time per frame on one thread, same
+  clips: CAVLC 0.2x..0.8x of before, CABAC 0.2x..1.3x. Tables and
+  method in the README ("Encoder efficiency"). The pinned streams of
+  `integration_registry_bit_identity` are re-pinned.
+- 4:0:0 sessions (`Gray8`) use the same core (luma-only macroblock
+  syntax, High profile).
 - Shared core, second pass: the start vectors of a motion search
   (predictor, neighbours', co-located, each scaled to the temporal
   distance of the reference searched) are also evaluated at their
