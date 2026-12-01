@@ -121,9 +121,21 @@ pub struct SessionConfig {
     /// Adaptive quantisation strength, see
     /// [`EncoderConfig::aq_strength`]. Default 0 (off).
     pub aq_strength: f32,
+    /// Quantiser offset of B pictures relative to the P pictures
+    /// (constant-QP and quality-targeted sessions, 8-bit 4:2:0 /
+    /// 4:0:0): nothing is predicted from a B picture, so its
+    /// distortion is paid once. Default 2.
+    pub b_qp_offset: i32,
 }
 
 impl SessionConfig {
+    /// Set [`SessionConfig::b_qp_offset`].
+    #[must_use]
+    pub fn with_b_qp_offset(mut self, v: i32) -> Self {
+        self.b_qp_offset = v;
+        self
+    }
+
     /// Set [`SessionConfig::aq_strength`].
     #[must_use]
     pub fn with_aq_strength(mut self, v: f32) -> Self {
@@ -174,6 +186,7 @@ impl SessionConfig {
             refs: 1,
             i_qp_offset: None,
             aq_strength: 0.0,
+            b_qp_offset: 2,
         }
     }
 
@@ -201,6 +214,7 @@ impl SessionConfig {
             refs: 1,
             i_qp_offset: None,
             aq_strength: 0.0,
+            b_qp_offset: 2,
         }
     }
 }
@@ -326,6 +340,15 @@ impl PrevPic {
     }
 }
 
+/// The anchor that follows a B picture in display order
+/// (`RefPicList1[0]`), coded just before it.
+struct NextAnchor<'a> {
+    pic: &'a PrevPic,
+    /// Its interpolated luma planes, built on first use.
+    hp: &'a OnceLock<HalfPel>,
+    display_idx: u64,
+}
+
 /// One buffered display-order input picture (owned copy of the
 /// tightly packed 4:2:0 planes) awaiting its mini-GOP anchor.
 struct PendingFrame {
@@ -377,14 +400,15 @@ pub struct EncoderSession {
     dec_in_gop: u64,
     /// §7.4.3 `frame_num` the NEXT reference picture will carry
     /// (modulo MaxFrameNum; resets to 0 at each IDR). A non-reference
-    /// B carries the frame_num of the reference picture that precedes
-    /// it in decode order, i.e. `next_ref_frame_num - 1`.
+    /// B carries the same value (§7.4.3: never PrevRefFrameNum itself).
     next_ref_frame_num: u32,
     /// Most recent anchor reference picture (None before the first
     /// frame and right after construction).
     prev: Option<PrevPic>,
     /// Interpolated luma planes of `prev`, built on first use.
     prev_hp: OnceLock<HalfPel>,
+    /// Display index of `prev`.
+    prev_display_idx: u64,
     /// Source luma of `prev` (coded size): macroblocks whose source
     /// did not change since are skipped without analysis.
     prev_src_y: Vec<u8>,
@@ -590,6 +614,7 @@ impl EncoderSession {
             next_ref_frame_num: 0,
             prev: None,
             prev_hp: OnceLock::new(),
+            prev_display_idx: 0,
             prev_src_y: Vec::new(),
             auto_i_offset: auto_i_qp_offset_start(cfg.gop_length),
             gop_idr_bits: 0,
@@ -739,7 +764,7 @@ impl EncoderSession {
     }
 
     /// Encode a non-reference B picture between the retained previous
-    /// anchor (`RefPicList0[0]`) and `l1` (the mini-GOP's just-coded
+    /// anchor (`RefPicList0[0]`) and `next` (the mini-GOP's just-coded
     /// anchor, `RefPicList1[0]`). Rate-controlled sessions row-
     /// modulate B pictures like the anchors (round 443).
     #[allow(clippy::too_many_arguments)]
@@ -747,7 +772,8 @@ impl EncoderSession {
         &self,
         enc: &Encoder,
         frame: &YuvFrame<'_>,
-        l1: &PrevPic,
+        next: &NextAnchor<'_>,
+        display_idx: u64,
         frame_num: u32,
         poc_lsb: u32,
         qp: i32,
@@ -758,7 +784,37 @@ impl EncoderSession {
             .as_ref()
             .expect("B frame requires a previous anchor");
         let r0 = l0.as_ref();
-        let r1 = l1.as_ref();
+        let r1 = next.pic.as_ref();
+        // 8-bit 4:2:0 / 4:0:0: the shared mode-decision core.
+        if enc.uni_supported() {
+            let (w, h) = (
+                self.geom.coded_width as usize,
+                self.geom.coded_height as usize,
+            );
+            let threads = enc.config().threads;
+            let hp0 = self.prev_hp.get_or_init(|| {
+                crate::encoder::uni::picture::interpolate(r0.recon_y, w, h, threads)
+            });
+            let hp1 = next.hp.get_or_init(|| {
+                crate::encoder::uni::picture::interpolate(r1.recon_y, w, h, threads)
+            });
+            let dist = (
+                (display_idx - self.prev_display_idx) as i32,
+                (next.display_idx - display_idx) as i32,
+            );
+            return enc.uni_b(
+                frame,
+                (r0, hp0),
+                (r1, hp1),
+                dist,
+                frame_num,
+                poc_lsb,
+                qp,
+                row_budget_bits,
+                self.cfg.cabac,
+                self.cfg.effort.min(2),
+            );
+        }
         match (self.cfg.cabac, row_budget_bits) {
             (true, Some(budget)) => {
                 enc.encode_b_cabac_rate_adaptive(frame, &r0, &r1, frame_num, poc_lsb, qp, budget)
@@ -839,7 +895,7 @@ impl EncoderSession {
                 v,
             };
             let (sf, pic) = self.encode_au(&frame, SessionFrameKind::Idr, d, None, None);
-            self.set_prev(pic, true, y);
+            self.set_prev(pic, true, y, d, OnceLock::new());
             out.push(sf);
         } else if self.cfg.b_frames == 0 {
             let frame = YuvFrame {
@@ -850,7 +906,7 @@ impl EncoderSession {
                 v,
             };
             let (sf, pic) = self.encode_au(&frame, SessionFrameKind::P, d, None, None);
-            self.set_prev(pic, false, y);
+            self.set_prev(pic, false, y, d, OnceLock::new());
             out.push(sf);
         } else {
             self.pending.push(PendingFrame {
@@ -894,6 +950,12 @@ impl EncoderSession {
         let (sf, pic) = self.encode_au(&frame, SessionFrameKind::P, anchor.display_idx, None, None);
         out.push(sf);
         let anchor_pic = pic.expect("anchor encode returns a reference picture");
+        let anchor_hp = OnceLock::new();
+        let next = NextAnchor {
+            pic: &anchor_pic,
+            hp: &anchor_hp,
+            display_idx: anchor.display_idx,
+        };
 
         // The B pictures reference the two anchors only, so under a
         // thread budget a constant-QP session codes them side by side
@@ -907,16 +969,25 @@ impl EncoderSession {
             let side_by_side = self.threads.min(pend.len());
             let enc = self.enc.with_thread_budget(self.threads / side_by_side);
             let this = &*self;
-            let (enc, anchor) = (&enc, &anchor_pic);
-            let next = std::sync::atomic::AtomicUsize::new(0);
+            let (enc, anchor) = (&enc, &next);
+            let cursor = std::sync::atomic::AtomicUsize::new(0);
             let work = || {
                 let mut done = Vec::new();
                 loop {
-                    let k = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let k = cursor.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let Some(b) = pend.get(k) else { break };
                     let frame = b.as_yuv(this.geom.coded_width, this.geom.coded_height);
                     let (frame_num, poc_lsb) = this.au_numbers(SessionFrameKind::B, b.display_idx);
-                    let pic = this.encode_b_at(enc, &frame, anchor, frame_num, poc_lsb, qp, None);
+                    let pic = this.encode_b_at(
+                        enc,
+                        &frame,
+                        anchor,
+                        b.display_idx,
+                        frame_num,
+                        poc_lsb,
+                        this.b_qp(qp),
+                        None,
+                    );
                     done.push((k, AuPic::B(pic)));
                 }
                 done
@@ -935,31 +1006,40 @@ impl EncoderSession {
         }
         for (b, pre) in pend.iter().zip(coded) {
             let frame = b.as_yuv(self.geom.coded_width, self.geom.coded_height);
-            let (sf, _) = self.encode_au(
-                &frame,
-                SessionFrameKind::B,
-                b.display_idx,
-                Some(&anchor_pic),
-                pre,
-            );
+            let (sf, _) =
+                self.encode_au(&frame, SessionFrameKind::B, b.display_idx, Some(&next), pre);
             out.push(sf);
         }
         let idr = matches!(anchor_pic, PrevPic::Idr(_));
-        self.set_prev(Some(anchor_pic), idr, &anchor.y);
+        self.set_prev(
+            Some(anchor_pic),
+            idr,
+            &anchor.y,
+            anchor.display_idx,
+            anchor_hp,
+        );
         out
     }
 
     /// Install the anchor just coded as the most recent reference;
     /// the previous one moves into the sliding window (an IDR empties
     /// it, §8.2.1).
-    fn set_prev(&mut self, pic: Option<PrevPic>, is_idr: bool, src_y: &[u8]) {
+    fn set_prev(
+        &mut self,
+        pic: Option<PrevPic>,
+        is_idr: bool,
+        src_y: &[u8],
+        display_idx: u64,
+        hp: OnceLock<HalfPel>,
+    ) {
         let Some(pic) = pic else {
             return;
         };
+        self.prev_display_idx = display_idx;
         self.prev_src_y.clear();
         self.prev_src_y.extend_from_slice(src_y);
         let old = self.prev.replace(pic);
-        let old_hp = std::mem::take(&mut self.prev_hp);
+        let old_hp = std::mem::replace(&mut self.prev_hp, hp);
         if is_idr {
             self.older.clear();
         } else if let Some(old) = old
@@ -981,7 +1061,7 @@ impl EncoderSession {
         frame: &YuvFrame<'_>,
         kind: SessionFrameKind,
         display_idx: u64,
-        l1: Option<&PrevPic>,
+        l1: Option<&NextAnchor<'_>>,
         precoded: Option<AuPic>,
     ) -> (SessionFrame, Option<PrevPic>) {
         let is_idr = kind == SessionFrameKind::Idr;
@@ -1084,8 +1164,16 @@ impl EncoderSession {
                         // again while the measurement moves the level.
                         let off = self.cfg.i_qp_offset.unwrap_or(self.auto_i_offset);
                         let mut qp = qc.qp(off);
-                        let mut pic =
-                            self.encode_pic(frame, kind, frame_num, poc_lsb, qp, None, l1);
+                        let mut pic = self.encode_pic(
+                            frame,
+                            kind,
+                            display_idx,
+                            frame_num,
+                            poc_lsb,
+                            qp,
+                            None,
+                            l1,
+                        );
                         let mut db = measure(&pic);
                         for _ in 0..2 {
                             let moved = qc.correct_from_intra(off, db);
@@ -1093,8 +1181,16 @@ impl EncoderSession {
                             if !moved || next == qp {
                                 break;
                             }
-                            let again =
-                                self.encode_pic(frame, kind, frame_num, poc_lsb, next, None, l1);
+                            let again = self.encode_pic(
+                                frame,
+                                kind,
+                                display_idx,
+                                frame_num,
+                                poc_lsb,
+                                next,
+                                None,
+                                l1,
+                            );
                             let db_again = measure(&again);
                             qc.observe_slope(qp, db, next, db_again);
                             (qp, pic, db) = (next, again, db_again);
@@ -1103,7 +1199,16 @@ impl EncoderSession {
                     }
                     SessionFrameKind::P => {
                         let qp = qc.qp(0);
-                        let pic = self.encode_pic(frame, kind, frame_num, poc_lsb, qp, None, l1);
+                        let pic = self.encode_pic(
+                            frame,
+                            kind,
+                            display_idx,
+                            frame_num,
+                            poc_lsb,
+                            qp,
+                            None,
+                            l1,
+                        );
                         let skipped = match &pic {
                             AuPic::Anchor(PrevPic::P(e)) => e.skipped_mb_count,
                             _ => 0,
@@ -1117,8 +1222,17 @@ impl EncoderSession {
                     }
                     SessionFrameKind::B => {
                         // Nothing predicts from a B picture.
-                        let qp = qc.qp(2);
-                        let pic = self.encode_pic(frame, kind, frame_num, poc_lsb, qp, None, l1);
+                        let qp = qc.qp(self.cfg.b_qp_offset);
+                        let pic = self.encode_pic(
+                            frame,
+                            kind,
+                            display_idx,
+                            frame_num,
+                            poc_lsb,
+                            qp,
+                            None,
+                            l1,
+                        );
                         (pic, qp, 0)
                     }
                 };
@@ -1136,10 +1250,13 @@ impl EncoderSession {
                 if is_idr && self.enc.uni_supported() {
                     qp = (qp + self.cfg.i_qp_offset.unwrap_or(self.auto_i_offset)).clamp(0, 51);
                 }
+                if kind == SessionFrameKind::B {
+                    qp = self.b_qp(qp);
+                }
                 // A constant-QP picture may have been coded already
                 // (the B pictures of a mini-GOP under a thread budget).
                 let pic = precoded.unwrap_or_else(|| {
-                    self.encode_pic(frame, kind, frame_num, poc_lsb, qp, None, l1)
+                    self.encode_pic(frame, kind, display_idx, frame_num, poc_lsb, qp, None, l1)
                 });
                 (pic, qp, 0)
             }
@@ -1152,7 +1269,16 @@ impl EncoderSession {
                 // the VBV retry alone.
                 let row_budget = (!self.cfg.monochrome).then_some(plan.target_bits.max(1.0) as u64);
                 let mut qp = plan.qp;
-                let mut pic = self.encode_pic(frame, kind, frame_num, poc_lsb, qp, row_budget, l1);
+                let mut pic = self.encode_pic(
+                    frame,
+                    kind,
+                    display_idx,
+                    frame_num,
+                    poc_lsb,
+                    qp,
+                    row_budget,
+                    l1,
+                );
                 // VBV hard-cap retry: the stateless encoder makes
                 // re-encoding at a higher QP a pure call.
                 for _ in 0..MAX_VBV_RETRIES {
@@ -1161,7 +1287,16 @@ impl EncoderSession {
                         break;
                     }
                     qp = (qp + 2).min(max_qp);
-                    pic = self.encode_pic(frame, kind, frame_num, poc_lsb, qp, row_budget, l1);
+                    pic = self.encode_pic(
+                        frame,
+                        kind,
+                        display_idx,
+                        frame_num,
+                        poc_lsb,
+                        qp,
+                        row_budget,
+                        l1,
+                    );
                 }
                 // The SEI annotation rides the same channel — count it
                 // in the committed AU size so the CPB model stays honest.
@@ -1248,18 +1383,31 @@ impl EncoderSession {
         let disp_in_gop = display_idx - self.gop_start;
         // §7.4.3 — frame_num counts reference pictures modulo
         // MaxFrameNum (our SPS: log2_max_frame_num = 8) and resets at
-        // IDR. A non-reference B carries the frame_num of the
+        // IDR. "The value of frame_num for the current picture shall
+        // not be equal to PrevRefFrameNum" (the exceptions concern
+        // field pairs): a non-reference B carries the frame_num of the
         // reference picture preceding it in decode order (its
-        // mini-GOP's anchor).
+        // mini-GOP's anchor) plus one — the value the next reference
+        // picture carries as well.
         let frame_num = match kind {
             SessionFrameKind::Idr => 0,
             SessionFrameKind::P => self.next_ref_frame_num & 0xFF,
-            SessionFrameKind::B => self.next_ref_frame_num.wrapping_sub(1) & 0xFF,
+            SessionFrameKind::B => self.next_ref_frame_num & 0xFF,
         };
         // §8.2.1 — POC lsb (8 bits in our SPS), display step 2 per
         // frame, resets at IDR.
         let poc_lsb = ((2 * disp_in_gop) & 0xFF) as u32;
         (frame_num, poc_lsb)
+    }
+
+    /// QP of a B picture in a constant-QP session whose P pictures
+    /// are coded at `qp`.
+    fn b_qp(&self, qp: i32) -> i32 {
+        if self.enc.uni_supported() {
+            (qp + self.cfg.b_qp_offset).clamp(0, 51)
+        } else {
+            qp
+        }
     }
 
     /// Dispatch one picture encode by kind (pure — no session-state
@@ -1269,11 +1417,12 @@ impl EncoderSession {
         &self,
         frame: &YuvFrame<'_>,
         kind: SessionFrameKind,
+        display_idx: u64,
         frame_num: u32,
         poc_lsb: u32,
         qp: i32,
         row_budget_bits: Option<u64>,
-        l1: Option<&PrevPic>,
+        l1: Option<&NextAnchor<'_>>,
     ) -> AuPic {
         match kind {
             SessionFrameKind::Idr | SessionFrameKind::P => AuPic::Anchor(self.encode_at(
@@ -1288,6 +1437,7 @@ impl EncoderSession {
                 &self.enc,
                 frame,
                 l1.expect("B encode requires the mini-GOP anchor"),
+                display_idx,
                 frame_num,
                 poc_lsb,
                 qp,

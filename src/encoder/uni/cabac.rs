@@ -2,14 +2,17 @@
 //! decided [`MbCode`].
 
 use super::cavlc::i16_mb_type;
-use super::{BLK_X, BLK_Y, Class, MbCode, MbInfo, Nb, Part, Syntax, partitions, predicted_i4_mode};
+use super::{
+    BLK_X, BLK_Y, Class, DIR_DIRECT, DIR_L0, DIR_L1, Kind, MbCode, MbInfo, Nb, Part, Syntax,
+    b_mb_type, b_sub_mb_type, partitions, predicted_i4_mode,
+};
 use crate::cabac_ctx::{BlockType, CabacContexts, MvdComponent, NeighbourCtx, SliceKind};
 use crate::encoder::cabac_engine::CabacEncoder;
 use crate::encoder::cabac_syntax::{
     encode_coded_block_pattern, encode_end_of_slice_flag, encode_intra_chroma_pred_mode,
-    encode_mb_qp_delta, encode_mb_skip_flag, encode_mb_type_i, encode_mb_type_p, encode_mvd_lx,
-    encode_prev_intra_pred_mode_flag, encode_ref_idx_lx, encode_rem_intra_pred_mode,
-    encode_residual_block_cabac, encode_sub_mb_type_p,
+    encode_mb_qp_delta, encode_mb_skip_flag, encode_mb_type_b, encode_mb_type_i, encode_mb_type_p,
+    encode_mvd_lx, encode_prev_intra_pred_mode_flag, encode_ref_idx_lx, encode_rem_intra_pred_mode,
+    encode_residual_block_cabac, encode_sub_mb_type_b, encode_sub_mb_type_p,
 };
 
 /// Arithmetic coder state of one slice.
@@ -22,11 +25,11 @@ pub(crate) struct CabacSlice {
 }
 
 impl CabacSlice {
-    pub(crate) fn new(is_p: bool, slice_qp: i32) -> Self {
-        let ctxs = if is_p {
-            CabacContexts::init(SliceKind::P, Some(0), slice_qp)
-        } else {
-            CabacContexts::init(SliceKind::I, None, slice_qp)
+    pub(crate) fn new(kind: Kind, slice_qp: i32) -> Self {
+        let ctxs = match kind {
+            Kind::I => CabacContexts::init(SliceKind::I, None, slice_qp),
+            Kind::P => CabacContexts::init(SliceKind::P, Some(0), slice_qp),
+            Kind::B => CabacContexts::init(SliceKind::B, Some(0), slice_qp),
         }
         .expect("slice QP in range");
         Self {
@@ -45,6 +48,7 @@ fn neighbour_ctx(nb: &Nb<'_>) -> NeighbourCtx {
         n.mb_skip_flag_left = m.class == Class::Skip;
         n.left_is_p_or_b_skip = m.class == Class::Skip;
         n.left_is_i_nxn = m.class == Class::I4;
+        n.left_is_b_skip_or_direct = matches!(m.class, Class::Skip | Class::Direct);
         n.left_inter = !m.is_intra();
         n.left_intra_chroma_pred_mode_nonzero = m.is_intra() && m.chroma_mode != 0;
         n.left_cbp_luma = m.cbp_luma;
@@ -55,6 +59,7 @@ fn neighbour_ctx(nb: &Nb<'_>) -> NeighbourCtx {
         n.mb_skip_flag_above = m.class == Class::Skip;
         n.above_is_p_or_b_skip = m.class == Class::Skip;
         n.above_is_i_nxn = m.class == Class::I4;
+        n.above_is_b_skip_or_direct = matches!(m.class, Class::Skip | Class::Direct);
         n.above_inter = !m.is_intra();
         n.above_intra_chroma_pred_mode_nonzero = m.is_intra() && m.chroma_mode != 0;
         n.above_cbp_luma = m.cbp_luma;
@@ -76,12 +81,34 @@ fn cbf_of(n: Option<&MbInfo>, cur_intra: bool, f: impl Fn(&MbInfo) -> bool) -> O
 
 /// Write one macroblock, `end_of_slice_flag` included.
 pub(crate) fn write_mb(st: &mut CabacSlice, mb: &MbCode, nb: &Nb<'_>, sx: Syntax, last: bool) {
-    let Syntax { is_p, nrefs, mono } = sx;
+    let Syntax { kind, nrefs, mono } = sx;
+    let is_p = kind == Kind::P;
     let info = &mb.info;
     let n = neighbour_ctx(nb);
     let (enc, ctxs) = (&mut st.enc, &mut st.ctxs);
-    if is_p {
-        encode_mb_skip_flag(enc, ctxs, SliceKind::P, &n, info.class == Class::Skip);
+    // Vector differences of one list with the §9.3.3.1.1.7 neighbour
+    // sums (a neighbouring block that codes none counts as zero).
+    let write_mvd =
+        |enc: &mut CabacEncoder, ctxs: &mut CabacContexts, list: usize, bx: usize, by: usize| {
+            let a = if bx > 0 {
+                info.mvd[list][by * 4 + bx - 1]
+            } else {
+                nb.left.map_or((0, 0), |m| m.mvd[list][by * 4 + 3])
+            };
+            let b = if by > 0 {
+                info.mvd[list][(by - 1) * 4 + bx]
+            } else {
+                nb.top.map_or((0, 0), |m| m.mvd[list][12 + bx])
+            };
+            let d = info.mvd[list][by * 4 + bx];
+            let sum_x = u32::from(a.0.unsigned_abs()) + u32::from(b.0.unsigned_abs());
+            let sum_y = u32::from(a.1.unsigned_abs()) + u32::from(b.1.unsigned_abs());
+            encode_mvd_lx(enc, ctxs, MvdComponent::X, sum_x, i32::from(d.0));
+            encode_mvd_lx(enc, ctxs, MvdComponent::Y, sum_y, i32::from(d.1));
+        };
+    if kind != Kind::I {
+        let slice = if is_p { SliceKind::P } else { SliceKind::B };
+        encode_mb_skip_flag(enc, ctxs, slice, &n, info.class == Class::Skip);
         if info.class == Class::Skip {
             st.prev_qp_delta_nonzero = false;
             encode_end_of_slice_flag(enc, last);
@@ -89,8 +116,32 @@ pub(crate) fn write_mb(st: &mut CabacSlice, mb: &MbCode, nb: &Nb<'_>, sx: Syntax
         }
     }
     let cur_intra = info.is_intra();
+    // Table 7-14: the intra types of a B slice start at 23.
+    let write_intra_type = |enc: &mut CabacEncoder, ctxs: &mut CabacContexts, v: u32| match kind {
+        Kind::I => encode_mb_type_i(enc, ctxs, &n, v),
+        Kind::P => encode_mb_type_p(enc, ctxs, &n, 5 + v),
+        Kind::B => encode_mb_type_b(enc, ctxs, &n, 23 + v),
+    };
     match info.class {
-        Class::Skip => unreachable!("P_Skip in an I slice"),
+        Class::Skip => unreachable!("skipped macroblock in an I slice"),
+        Class::Direct => encode_mb_type_b(enc, ctxs, &n, 0),
+        Class::Inter if kind == Kind::B => {
+            encode_mb_type_b(enc, ctxs, &n, b_mb_type(info.part, &info.dir));
+            if info.part == Part::P8x8 {
+                for q in 0..4 {
+                    encode_sub_mb_type_b(enc, ctxs, b_sub_mb_type(info.dir[q]));
+                }
+            }
+            // One active reference picture per list: no ref_idx_lX.
+            for (list, skip_dir) in [(0usize, DIR_L1), (1, DIR_L0)] {
+                for &(bx, by, _, _, _) in partitions(info.part) {
+                    let dir = info.dir[(by / 2) * 2 + bx / 2];
+                    if dir != DIR_DIRECT && dir != skip_dir {
+                        write_mvd(enc, ctxs, list, bx, by);
+                    }
+                }
+            }
+        }
         Class::Inter => {
             encode_mb_type_p(
                 enc,
@@ -113,7 +164,7 @@ pub(crate) fn write_mb(st: &mut CabacSlice, mb: &MbCode, nb: &Nb<'_>, sx: Syntax
             // skipped, and refers beyond index 0).
             if nrefs > 1 {
                 for &(bx, by, _, _, _) in partitions(info.part) {
-                    let gt0 = |m: &MbInfo, x: usize, y: usize| m.refi[(y / 2) * 2 + x / 2] > 0;
+                    let gt0 = |m: &MbInfo, x: usize, y: usize| m.refi[0][(y / 2) * 2 + x / 2] > 0;
                     let a = if bx > 0 {
                         gt0(info, bx - 1, by)
                     } else {
@@ -124,34 +175,15 @@ pub(crate) fn write_mb(st: &mut CabacSlice, mb: &MbCode, nb: &Nb<'_>, sx: Syntax
                     } else {
                         nb.top.is_some_and(|m| gt0(m, bx, 3))
                     };
-                    encode_ref_idx_lx(enc, ctxs, a, b, info.refi[(by / 2) * 2 + bx / 2] as u32);
+                    encode_ref_idx_lx(enc, ctxs, a, b, info.refi[0][(by / 2) * 2 + bx / 2] as u32);
                 }
             }
-            // Vector differences with the §9.3.3.1.1.7 neighbour sums.
             for &(bx, by, _, _, _) in partitions(info.part) {
-                let a = if bx > 0 {
-                    info.mvd[by * 4 + bx - 1]
-                } else {
-                    nb.left.map_or((0, 0), |m| m.mvd[by * 4 + 3])
-                };
-                let b = if by > 0 {
-                    info.mvd[(by - 1) * 4 + bx]
-                } else {
-                    nb.top.map_or((0, 0), |m| m.mvd[12 + bx])
-                };
-                let d = info.mvd[by * 4 + bx];
-                let sum_x = u32::from(a.0.unsigned_abs()) + u32::from(b.0.unsigned_abs());
-                let sum_y = u32::from(a.1.unsigned_abs()) + u32::from(b.1.unsigned_abs());
-                encode_mvd_lx(enc, ctxs, MvdComponent::X, sum_x, i32::from(d.0));
-                encode_mvd_lx(enc, ctxs, MvdComponent::Y, sum_y, i32::from(d.1));
+                write_mvd(enc, ctxs, 0, bx, by);
             }
         }
         Class::I4 => {
-            if is_p {
-                encode_mb_type_p(enc, ctxs, &n, 5);
-            } else {
-                encode_mb_type_i(enc, ctxs, &n, 0);
-            }
+            write_intra_type(enc, ctxs, 0);
             for blk in 0..16 {
                 let (bx, by) = (BLK_X[blk], BLK_Y[blk]);
                 let pred = predicted_i4_mode(nb, info, bx, by);
@@ -171,11 +203,7 @@ pub(crate) fn write_mb(st: &mut CabacSlice, mb: &MbCode, nb: &Nb<'_>, sx: Syntax
         }
         Class::I16 => {
             let v = i16_mb_type(info.i16_mode, info.cbp_luma, info.cbp_chroma);
-            if is_p {
-                encode_mb_type_p(enc, ctxs, &n, 5 + v);
-            } else {
-                encode_mb_type_i(enc, ctxs, &n, v);
-            }
+            write_intra_type(enc, ctxs, v);
             if !mono {
                 encode_intra_chroma_pred_mode(enc, ctxs, &n, u32::from(info.chroma_mode));
             }

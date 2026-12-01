@@ -335,3 +335,33 @@ fn adaptive_quantisation_with_every_rate_mode() {
     );
     assert!(on.iter().map(|p| &p.data).ne(off.iter().map(|p| &p.data)));
 }
+/// §7.4.3 — "the value of frame_num for the current picture shall not
+/// be equal to PrevRefFrameNum" (the exceptions concern field pairs):
+/// a non-reference B picture carries the frame_num of the preceding
+/// reference picture plus one, and so does the next reference picture.
+#[test]
+fn frame_num_of_every_picture_differs_from_the_preceding_reference() {
+    for (bframes, gop) in [("1", "9"), ("2", "12"), ("3", "30"), ("0", "5")] {
+        for cabac in ["false", "true"] {
+            let opts = [("bframes", bframes), ("gop", gop), ("cabac", cabac)];
+            let sl = slices(&encode(Content::Busy, &opts, 20));
+            assert_eq!(sl.len(), 20);
+            let mut prev_ref: Option<u32> = None;
+            for (i, &(_, _, frame_num, ref_idc, idr)) in sl.iter().enumerate() {
+                if idr {
+                    assert_eq!(frame_num, 0, "AU {i}");
+                } else {
+                    let p = prev_ref.expect("stream starts with an IDR");
+                    assert_eq!(
+                        frame_num,
+                        (p + 1) % 256,
+                        "bframes {bframes} cabac {cabac}: AU {i} (nal_ref_idc {ref_idc})"
+                    );
+                }
+                if ref_idc != 0 {
+                    prev_ref = Some(frame_num);
+                }
+            }
+        }
+    }
+}

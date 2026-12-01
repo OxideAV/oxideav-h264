@@ -162,6 +162,10 @@ pub struct H264EncoderOptions {
     /// default 23). Pictures of middling complexity are coded near QP
     /// `crf + 5`.
     pub crf: f32,
+    /// Round-497 — quantiser offset of B pictures relative to P
+    /// pictures (`rc=cqp` / `rc=crf`, 8-bit 4:2:0 path; −12..=12,
+    /// default 2).
+    pub b_qp_offset: i32,
 }
 
 impl H264EncoderOptions {
@@ -194,6 +198,7 @@ impl Default for H264EncoderOptions {
             i_qp_offset: "auto".to_string(),
             aq_strength: -1.0,
             crf: 23.0,
+            b_qp_offset: 2,
         }
     }
 }
@@ -317,6 +322,12 @@ impl CodecOptionsStruct for H264EncoderOptions {
             help: "adaptive quantisation on the 8-bit 4:2:0 path: QP offset per doubling of a macroblock's variance relative to the picture (0: off; -1, the default: 1.0 with rc=crf, else off; at most 4)",
         },
         OptionField {
+            name: "b_qp_offset",
+            kind: OptionKind::I32,
+            default: OptionValue::I32(2),
+            help: "rc=cqp / rc=crf on the 8-bit 4:2:0 path: quantiser offset of B pictures relative to P pictures (-12..=12)",
+        },
+        OptionField {
             name: "format",
             kind: OptionKind::Enum(&["annexb", "avcc"]),
             default: OptionValue::String(String::new()),
@@ -346,6 +357,7 @@ impl CodecOptionsStruct for H264EncoderOptions {
             "i_qp_offset" => self.i_qp_offset = value.as_str()?.to_string(),
             "aq_strength" => self.aq_strength = value.as_f32()?,
             "crf" => self.crf = value.as_f32()?,
+            "b_qp_offset" => self.b_qp_offset = value.as_i32()?,
             _ => unreachable!("guarded by SCHEMA"),
         }
         Ok(())
@@ -608,6 +620,12 @@ impl H264CodecEncoder {
                 opts.aq_strength
             )));
         }
+        if !(-12..=12).contains(&opts.b_qp_offset) {
+            return Err(Error::invalid(format!(
+                "b_qp_offset {} out of -12..=12",
+                opts.b_qp_offset
+            )));
+        }
         if opts.bframes > 16 {
             return Err(Error::invalid(format!(
                 "bframes {} out of 0..=16",
@@ -767,6 +785,7 @@ impl H264CodecEncoder {
                     effort: opts.effort.min(2) as u8,
                     refs: opts.refs.clamp(1, 16),
                     i_qp_offset,
+                    b_qp_offset: opts.b_qp_offset,
                     aq_strength: match opts.aq_strength {
                         s if s >= 0.0 => s,
                         _ if crf => 1.0,

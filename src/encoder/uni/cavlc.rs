@@ -2,7 +2,10 @@
 //! over the bit sink so the same code measures and writes.
 
 use super::bits::Sink;
-use super::{BLK_X, BLK_Y, Class, MbCode, Nb, Part, Syntax, nc_chroma, nc_luma, predicted_i4_mode};
+use super::{
+    BLK_X, BLK_Y, Class, DIR_DIRECT, DIR_L0, DIR_L1, Kind, MbCode, Nb, Part, Syntax, b_mb_type,
+    b_sub_mb_type, nc_chroma, nc_luma, predicted_i4_mode,
+};
 use crate::encoder::macroblock::{
     inter_cbp_to_codenum_0_3, inter_cbp_to_codenum_420_422, intra_cbp_to_codenum_0_3,
     intra_cbp_to_codenum_420_422,
@@ -14,10 +17,10 @@ pub(crate) fn i16_mb_type(mode: u8, cbp_luma: u8, cbp_chroma: u8) -> u32 {
     1 + u32::from(mode) + 4 * u32::from(cbp_chroma) + if cbp_luma != 0 { 12 } else { 0 }
 }
 
-/// Write the macroblock layer of `mb` (not P_Skip — skipped
+/// Write the macroblock layer of `mb` (not P_Skip / B_Skip — skipped
 /// macroblocks are runs in the slice data).
 pub(crate) fn write_mb<S: Sink>(s: &mut S, mb: &MbCode, nb: &Nb<'_>, sx: Syntax) {
-    let Syntax { is_p, nrefs, mono } = sx;
+    let Syntax { kind, nrefs, mono } = sx;
     // §7.3.5 coded_block_pattern me(v): Table 9-4 column by
     // ChromaArrayType.
     let cbp_code = |intra: bool, luma: u8, chroma: u8| match (mono, intra) {
@@ -27,9 +30,41 @@ pub(crate) fn write_mb<S: Sink>(s: &mut S, mb: &MbCode, nb: &Nb<'_>, sx: Syntax)
         (true, false) => inter_cbp_to_codenum_0_3(luma),
     };
     let info = &mb.info;
-    let intra_offset = if is_p { 5 } else { 0 };
+    // Tables 7-13 / 7-14: the intra types follow the inter ones.
+    let intra_offset = match kind {
+        Kind::I => 0,
+        Kind::P => 5,
+        Kind::B => 23,
+    };
     match info.class {
-        Class::Skip => unreachable!("P_Skip has no macroblock layer"),
+        Class::Skip => unreachable!("a skipped macroblock has no macroblock layer"),
+        Class::Direct => {
+            // B_Direct_16x16: no prediction syntax.
+            s.ue(0);
+            s.ue(cbp_code(false, info.cbp_luma, info.cbp_chroma));
+        }
+        Class::Inter if kind == Kind::B => {
+            s.ue(b_mb_type(info.part, &info.dir));
+            if info.part == Part::P8x8 {
+                for q in 0..4 {
+                    s.ue(b_sub_mb_type(info.dir[q]));
+                }
+            }
+            // One active reference picture per list: no ref_idx_lX.
+            // §7.3.5.1 / §7.3.5.2 — every mvd_l0, then every mvd_l1.
+            for (list, skip_dir) in [(0usize, DIR_L1), (1, DIR_L0)] {
+                for &(bx, by, _, _, _) in super::partitions(info.part) {
+                    let dir = info.dir[(by / 2) * 2 + bx / 2];
+                    if dir == DIR_DIRECT || dir == skip_dir {
+                        continue;
+                    }
+                    let d = info.mvd[list][by * 4 + bx];
+                    s.se(i32::from(d.0));
+                    s.se(i32::from(d.1));
+                }
+            }
+            s.ue(cbp_code(false, info.cbp_luma, info.cbp_chroma));
+        }
         Class::Inter => {
             s.ue(match info.part {
                 Part::P16x16 => 0,
@@ -47,7 +82,7 @@ pub(crate) fn write_mb<S: Sink>(s: &mut S, mb: &MbCode, nb: &Nb<'_>, sx: Syntax)
             // (§7.3.5.1 / §7.3.5.2; absent with one active reference).
             if nrefs > 1 {
                 for &(bx, by, _, _, _) in super::partitions(info.part) {
-                    let r = info.refi[(by / 2) * 2 + bx / 2] as u32;
+                    let r = info.refi[0][(by / 2) * 2 + bx / 2] as u32;
                     if nrefs == 2 {
                         s.u(1, 1 - r);
                     } else {
@@ -56,7 +91,7 @@ pub(crate) fn write_mb<S: Sink>(s: &mut S, mb: &MbCode, nb: &Nb<'_>, sx: Syntax)
                 }
             }
             for &(bx, by, _, _, _) in super::partitions(info.part) {
-                let d = info.mvd[by * 4 + bx];
+                let d = info.mvd[0][by * 4 + bx];
                 s.se(i32::from(d.0));
                 s.se(i32::from(d.1));
             }

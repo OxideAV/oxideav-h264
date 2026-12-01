@@ -1,22 +1,22 @@
-//! Picture drivers of the shared core: IDR and P pictures of the
-//! 8-bit 4:2:0 frame encoder, CAVLC or CABAC.
+//! Picture drivers of the shared core: IDR, P and B pictures of the
+//! 8-bit 4:2:0 / 4:0:0 frame encoder, CAVLC or CABAC.
 
 use super::cabac::CabacSlice;
 use super::decide::Pic;
 use super::resid::Quant;
 use super::search::RefPic;
-use super::{BLK_X, BLK_Y, Class, MbInfo, Mv, Nb, Syntax, cabac, cavlc};
+use super::{BLK_X, BLK_Y, Class, Kind, MbInfo, Mv, Nb, Syntax, cabac, cavlc};
 use crate::encoder::bitstream::BitWriter;
 use crate::encoder::deblock::{MbDeblockInfo, deblock_recon_with_chroma_array_type};
 use crate::encoder::halfpel::HalfPel;
 use crate::encoder::nal::build_nal_unit;
 use crate::encoder::slice::{
-    CabacSliceParams, FieldPicSignal, IdrSliceHeaderConfig, PSliceHeaderConfig,
-    write_idr_i_slice_header, write_p_slice_header,
+    BSliceHeaderConfig, CabacSliceParams, FieldPicSignal, IdrSliceHeaderConfig, PSliceHeaderConfig,
+    write_b_slice_header, write_idr_i_slice_header, write_p_slice_header,
 };
 use crate::encoder::{
-    EncodedFrameRef, EncodedIdr, EncodedP, Encoder, FrameRefPartitionMv, ScalingMatrixMode,
-    YuvFrame,
+    EncodedB, EncodedFrameRef, EncodedIdr, EncodedP, Encoder, FrameRefPartitionMv,
+    ScalingMatrixMode, YuvFrame,
 };
 use crate::nal::NalUnitType;
 use crate::transform::qp_y_to_qp_c;
@@ -30,6 +30,29 @@ struct Coded {
     rec_u: Vec<u8>,
     rec_v: Vec<u8>,
     grid: Vec<MbInfo>,
+}
+
+/// What a slice is coded from.
+#[derive(Clone, Copy)]
+struct Job<'a> {
+    frame: &'a YuvFrame<'a>,
+    kind: Kind,
+    /// RefPicList0 / RefPicList1.
+    refs: &'a [RefPic<'a>],
+    refs1: &'a [RefPic<'a>],
+    /// Source luma of the picture `refs[0]` was coded from (P; may be
+    /// empty).
+    prev_src_y: &'a [u8],
+    /// Start vectors: four per macroblock.
+    temporal: &'a [Mv],
+    /// B: `colZeroFlag` per 8x8 quadrant.
+    col_zero: &'a [bool],
+    /// B: display distances to the two reference pictures.
+    dist: (i32, i32),
+    frame_qp: i32,
+    row_budget_bits: Option<u64>,
+    cabac_on: bool,
+    effort: u8,
 }
 
 impl Encoder {
@@ -60,19 +83,21 @@ impl Encoder {
     }
 
     /// Slice data of one picture. `sw` holds the slice header.
-    #[allow(clippy::too_many_arguments)]
-    fn uni_slice(
-        &self,
-        frame: &YuvFrame<'_>,
-        refs: &[RefPic<'_>],
-        prev_src_y: &[u8],
-        temporal: &[Mv],
-        mut sw: BitWriter,
-        frame_qp: i32,
-        row_budget_bits: Option<u64>,
-        cabac_on: bool,
-        effort: u8,
-    ) -> Coded {
+    fn uni_slice(&self, job: &Job<'_>, mut sw: BitWriter) -> Coded {
+        let Job {
+            frame,
+            kind,
+            refs,
+            refs1,
+            prev_src_y,
+            temporal,
+            col_zero,
+            dist,
+            frame_qp,
+            row_budget_bits,
+            cabac_on,
+            effort,
+        } = *job;
         let (w, h) = (self.cfg.width as usize, self.cfg.height as usize);
         let (w_mbs, h_mbs) = (w / 16, h / 16);
         // What the decisions treat as visible: the cropped picture,
@@ -102,11 +127,10 @@ impl Encoder {
         });
         let mono = self.cfg.chroma_format_idc == 0;
         let sx = Syntax {
-            is_p: !refs.is_empty(),
+            kind,
             nrefs: refs.len(),
             mono,
         };
-        let is_p = sx.is_p;
         let chroma_len = if mono { 0 } else { w * h / 4 };
         let mut pic = Pic {
             src_y: frame.y,
@@ -120,7 +144,11 @@ impl Encoder {
             rec_y: vec![0u8; w * h],
             rec_u: vec![0u8; chroma_len],
             rec_v: vec![0u8; chroma_len],
+            kind,
             refs,
+            refs1,
+            col_zero,
+            dist,
             prev_src_y,
             temporal,
             effort,
@@ -133,7 +161,7 @@ impl Encoder {
             while !sw.byte_aligned() {
                 sw.u(1, 1);
             }
-            CabacSlice::new(is_p, frame_qp)
+            CabacSlice::new(kind, frame_qp)
         });
         let mut chain_qp = frame_qp as u8;
         let mut want_qp = frame_qp;
@@ -177,7 +205,7 @@ impl Encoder {
                     (qp != want_qp).then(|| (Quant::new(qp), Quant::new(qp_y_to_qp_c(qp, 0))))
                 });
                 let (q, qc) = mb_q.as_ref().map_or((&row_q.0, &row_q.1), |p| (&p.0, &p.1));
-                let mb = pic.analyse(&grid, mb_x, mb_y, q, qc, chain_qp, is_p);
+                let mb = pic.analyse(&grid, mb_x, mb_y, q, qc, chain_qp);
                 let nb = Nb::at(&grid, w_mbs, mb_x, mb_y);
                 let last = i + 1 == w_mbs * h_mbs;
                 match &mut cab {
@@ -186,7 +214,7 @@ impl Encoder {
                         if mb.info.class == Class::Skip {
                             pending_skip += 1;
                         } else {
-                            if is_p {
+                            if kind != Kind::I {
                                 sw.ue(pending_skip);
                                 pending_skip = 0;
                             }
@@ -219,7 +247,10 @@ impl Encoder {
             ..
         } = pic;
         // §8.7 — deblock the finished picture.
-        let ids: Vec<i32> = refs.iter().map(|r| r.id).collect();
+        let ids: [Vec<i32>; 2] = [
+            refs.iter().map(|r| r.id).collect(),
+            refs1.iter().map(|r| r.id).collect(),
+        ];
         let dbl: Vec<MbDeblockInfo> = grid.iter().map(|m| deblock_info(m, &ids)).collect();
         let (cw, ch) = if mono { (0, 0) } else { (w / 2, h / 2) };
         deblock_recon_with_chroma_array_type(
@@ -289,15 +320,21 @@ impl Encoder {
             },
         );
         let c = self.uni_slice(
-            frame,
-            &[],
-            &[],
-            &[],
+            &Job {
+                frame,
+                kind: Kind::I,
+                refs: &[],
+                refs1: &[],
+                prev_src_y: &[],
+                temporal: &[],
+                col_zero: &[],
+                dist: (0, 0),
+                frame_qp,
+                row_budget_bits,
+                cabac_on,
+                effort,
+            },
             sw,
-            frame_qp,
-            row_budget_bits,
-            cabac_on,
-            effort,
         );
         stream.extend_from_slice(&build_nal_unit(3, NalUnitType::SliceIdr, &c.rbsp));
         let i4x4 = c.grid.iter().filter(|m| m.class == Class::I4).count() as u32;
@@ -367,28 +404,24 @@ impl Encoder {
                 slice_group_change_cycle: None,
             },
         );
-        let list: Vec<RefPic<'_>> = refs
-            .iter()
-            .map(|(f, hp)| RefPic {
-                hp,
-                u: f.recon_u,
-                v: f.recon_v,
-                w,
-                h,
-                id: f.pic_order_cnt,
-            })
-            .collect();
+        let list: Vec<RefPic<'_>> = refs.iter().map(|(f, hp)| ref_pic(f, hp, w, h)).collect();
         let temporal: Vec<Mv> = prev.partition_mvs.iter().map(|p| p.mv_l0).collect();
         let c = self.uni_slice(
-            frame,
-            &list,
-            prev_src_y,
-            &temporal,
+            &Job {
+                frame,
+                kind: Kind::P,
+                refs: &list,
+                refs1: &[],
+                prev_src_y,
+                temporal: &temporal,
+                col_zero: &[],
+                dist: (0, 0),
+                frame_qp,
+                row_budget_bits,
+                cabac_on,
+                effort,
+            },
             sw,
-            frame_qp,
-            row_budget_bits,
-            cabac_on,
-            effort,
         );
         let mut out = EncodedP::new(
             build_nal_unit(2, NalUnitType::SliceNonIdr, &c.rbsp),
@@ -408,6 +441,124 @@ impl Encoder {
     }
 }
 
+impl Encoder {
+    /// Non-reference B picture through the shared core (slice NAL
+    /// only): `l0` is RefPicList0[0] (the anchor before it in display
+    /// order), `l1` RefPicList1[0] (the anchor after it), each with
+    /// its interpolated luma planes; `dist` the display distances
+    /// (pictures) from `l0` to this picture and from it to `l1`.
+    /// Direct prediction is spatial (§8.4.1.2.2), bi-prediction the
+    /// default mean (§8.4.2.3.1).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn uni_b(
+        &self,
+        frame: &YuvFrame<'_>,
+        l0: (EncodedFrameRef<'_>, &HalfPel),
+        l1: (EncodedFrameRef<'_>, &HalfPel),
+        dist: (i32, i32),
+        frame_num: u32,
+        pic_order_cnt_lsb: u32,
+        frame_qp: i32,
+        row_budget_bits: Option<u64>,
+        cabac_on: bool,
+        effort: u8,
+    ) -> EncodedB {
+        assert!((0..=51).contains(&frame_qp), "frame_qp out of 0..=51");
+        assert_eq!(
+            (frame.width, frame.height),
+            (self.cfg.width, self.cfg.height)
+        );
+        let (w, h) = (self.cfg.width as usize, self.cfg.height as usize);
+        let mut sw = BitWriter::new();
+        write_b_slice_header(
+            &mut sw,
+            &BSliceHeaderConfig {
+                first_mb_in_slice: 0,
+                slice_type_raw: 6,
+                pic_parameter_set_id: 0,
+                colour_plane_id: None,
+                frame_num,
+                frame_num_bits: 8,
+                pic_order_cnt_lsb,
+                poc_lsb_bits: 8,
+                direct_spatial_mv_pred_flag: true,
+                slice_qp_delta: frame_qp - self.cfg.qp,
+                disable_deblocking_filter_idc: 0,
+                slice_alpha_c0_offset_div2: 0,
+                slice_beta_offset_div2: 0,
+                nal_ref_idc: 0,
+                pred_weight_table: None,
+                cabac: cabac_on.then_some(CabacSliceParams { cabac_init_idc: 0 }),
+                field: FieldPicSignal::FrameMbsOnly,
+            },
+        );
+        let (list0, list1) = ([ref_pic(&l0.0, l0.1, w, h)], [ref_pic(&l1.0, l1.1, w, h)]);
+        // §8.4.1.2.2 — colZeroFlag: the co-located block of the
+        // list-1 picture (a short-term reference) refers to its
+        // reference index 0 with a vector within ±1.
+        let col = l1.0.partition_mvs;
+        let col_zero: Vec<bool> = col
+            .iter()
+            .map(|p| {
+                !p.is_intra && p.ref_idx_l0 == 0 && p.mv_l0.0.abs() <= 1 && p.mv_l0.1.abs() <= 1
+            })
+            .collect();
+        // Start vectors: the co-located motion where it spans the two
+        // anchors.
+        let temporal: Vec<Mv> = col
+            .iter()
+            .map(|p| {
+                if !p.is_intra && p.ref_idx_l0 == 0 {
+                    p.mv_l0
+                } else {
+                    (0, 0)
+                }
+            })
+            .collect();
+        let c = self.uni_slice(
+            &Job {
+                frame,
+                kind: Kind::B,
+                refs: &list0,
+                refs1: &list1,
+                prev_src_y: &[],
+                temporal: &temporal,
+                col_zero: &col_zero,
+                dist,
+                frame_qp,
+                row_budget_bits,
+                cabac_on,
+                effort,
+            },
+            sw,
+        );
+        EncodedB::new(
+            build_nal_unit(0, NalUnitType::SliceNonIdr, &c.rbsp),
+            c.rec_y,
+            c.rec_u,
+            c.rec_v,
+            self.cfg.width,
+            self.cfg.height,
+            frame_num,
+            pic_order_cnt_lsb,
+            partition_mvs(&c.grid),
+            0,
+        )
+    }
+}
+
+/// A coded picture as a reference of the motion search.
+fn ref_pic<'a>(f: &EncodedFrameRef<'a>, hp: &'a HalfPel, w: usize, h: usize) -> RefPic<'a> {
+    RefPic {
+        hp,
+        u: f.recon_u,
+        v: f.recon_v,
+        w,
+        h,
+        id: f.pic_order_cnt,
+    }
+}
+
 /// Per-8x8 motion of a coded picture, as later B pictures read it
 /// for §8.4.1.2 direct prediction (corner blocks, as under
 /// `direct_8x8_inference_flag`).
@@ -423,8 +574,8 @@ fn partition_mvs(grid: &[MbInfo]) -> Vec<FrameRefPartitionMv> {
                 }
             } else {
                 FrameRefPartitionMv {
-                    mv_l0: m.mv[corner],
-                    ref_idx_l0: m.refi[part],
+                    mv_l0: m.mv[0][corner],
+                    ref_idx_l0: m.refi[0][part],
                     is_intra: false,
                 }
             });
@@ -434,7 +585,7 @@ fn partition_mvs(grid: &[MbInfo]) -> Vec<FrameRefPartitionMv> {
 }
 
 /// §8.7 inputs of one macroblock.
-fn deblock_info(m: &MbInfo, ref_ids: &[i32]) -> MbDeblockInfo {
+fn deblock_info(m: &MbInfo, ref_ids: &[Vec<i32>; 2]) -> MbDeblockInfo {
     let mut d = MbDeblockInfo {
         is_intra: m.is_intra(),
         qp_y: i32::from(m.qp),
@@ -446,7 +597,8 @@ fn deblock_info(m: &MbInfo, ref_ids: &[i32]) -> MbDeblockInfo {
         if m.nz[r] != 0 {
             d.luma_nonzero_4x4 |= 1 << blk;
         }
-        d.mv_l0[blk] = m.mv[r];
+        d.mv_l0[blk] = m.mv[0][r];
+        d.mv_l1[blk] = m.mv[1][r];
     }
     for plane in 0..2 {
         for blk in 0..4 {
@@ -456,9 +608,15 @@ fn deblock_info(m: &MbInfo, ref_ids: &[i32]) -> MbDeblockInfo {
         }
     }
     if !m.is_intra() {
-        d.ref_idx_l0 = m.refi;
+        d.ref_idx_l0 = m.refi[0];
+        d.ref_idx_l1 = m.refi[1];
         for k in 0..4 {
-            d.ref_poc_l0[k] = ref_ids[m.refi[k] as usize];
+            if m.refi[0][k] >= 0 {
+                d.ref_poc_l0[k] = ref_ids[0][m.refi[0][k] as usize];
+            }
+            if m.refi[1][k] >= 0 {
+                d.ref_poc_l1[k] = ref_ids[1][m.refi[1][k] as usize];
+            }
         }
     }
     d

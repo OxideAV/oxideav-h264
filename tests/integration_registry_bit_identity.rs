@@ -13,6 +13,13 @@
 //! prediction mode was being chosen against the wrong source block
 //! (macroblock coordinates used as sample coordinates).
 //!
+//! Round 497 re-pinned the B access units of the two B-picture
+//! streams: B pictures are now decided by the shared mode-decision
+//! core (and coded two QP coarser than P pictures under `rc=cqp`, with
+//! `frame_num` one above the preceding reference picture's, §7.4.3) —
+//! the five B pictures of `cqp28_cabac_b2` went from 2156 to 1623
+//! bytes. IDR and P access units are unchanged.
+//!
 //! Round 490 re-pinned the P / B access units of the CABAC streams: the
 //! CABAC P coder gained P_8x8 (four vectors per macroblock), a mode
 //! decision this content takes on many macroblocks — the seven P
@@ -175,13 +182,13 @@ fn cqp_cabac_b_frames_single_idr() {
         &[
             (690, 0xf82937715b62d35f),
             (504, 0x48ee050c97315cf2),
-            (407, 0xc5ea02056b471681),
-            (441, 0xf72b94d75874fd31),
+            (300, 0x0dad7f40da57cdd9),
+            (339, 0x4a8db16c7ea92b97),
             (349, 0x49f407b08548b7b5),
-            (432, 0xe30aa1d3286a76c4),
-            (510, 0xbff66bf6b7468cd3),
+            (348, 0x7988f201be297853),
+            (366, 0x9f58235d72fd12e7),
             (266, 0xf7927cab1d3b6e9b),
-            (366, 0xfd1e56d14cb84fa8),
+            (270, 0x53d699249d5ac658),
         ],
     );
 }
@@ -221,13 +228,13 @@ fn vbr_cabac_b_frames_single_idr() {
         &[
             (1156, 0x8011528864829740),
             (769, 0xf570ab2aa64f6b30),
-            (480, 0xf280690d18199de8),
+            (506, 0x2f0381dfb758ffa9),
             (544, 0xa7d13554874fe6d7),
-            (624, 0xe24f3b07632cf821),
+            (566, 0xdea7e2acf803b308),
             (979, 0x5c10e07a01b4bff5),
-            (674, 0xa051e3c68bbbf5c9),
+            (676, 0x4a3a1dd020a95a77),
             (958, 0x1e8f5e31f67903ef),
-            (865, 0xd8e26272a363d9f4),
+            (692, 0xe5a65f01375b6f56),
             (1031, 0xd05f6d6f4ebcf4fe),
         ],
     );

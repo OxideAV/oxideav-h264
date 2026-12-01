@@ -1,5 +1,5 @@
-//! One mode-decision core for the I and P pictures of the 8-bit 4:2:0
-//! frame encoder, with two entropy back-ends.
+//! One mode-decision core for the I, P and B pictures of the 8-bit
+//! 4:2:0 / 4:0:0 frame encoder, with two entropy back-ends.
 //!
 //! A picture is coded in two strictly separated steps per macroblock:
 //!
@@ -32,12 +32,23 @@ pub(crate) mod picture;
 pub(crate) mod resid;
 pub(crate) mod search;
 
+/// Slice type.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Kind {
+    I,
+    /// Table 7-13 `mb_type` numbering, P_Skip.
+    P,
+    /// Table 7-14 `mb_type` numbering, B_Skip / direct prediction;
+    /// one active reference picture per list.
+    B,
+}
+
 /// Slice-level facts the macroblock syntax depends on.
 #[derive(Clone, Copy)]
 pub(crate) struct Syntax {
-    /// P slice (Table 7-13 `mb_type` numbering, skip signalling).
-    pub is_p: bool,
-    /// Active reference pictures (`num_ref_idx_l0_active_minus1 + 1`).
+    pub kind: Kind,
+    /// Active reference pictures of list 0
+    /// (`num_ref_idx_l0_active_minus1 + 1`).
     pub nrefs: usize,
     /// ChromaArrayType 0: no chroma syntax elements.
     pub mono: bool,
@@ -59,9 +70,12 @@ pub(crate) const ZIGZAG: [usize; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7
 /// Macroblock class.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Class {
-    /// P_Skip.
+    /// P_Skip or B_Skip.
     Skip,
-    /// P_L0_16x16, P_L0_L0_16x8, P_L0_L0_8x16 or P_8x8.
+    /// B_Direct_16x16.
+    Direct,
+    /// P_L0_16x16, P_L0_L0_16x8, P_L0_L0_8x16, P_8x8 and their B
+    /// counterparts (Table 7-14 rows 1..=22).
     Inter,
     /// Intra_16x16.
     I16,
@@ -75,8 +89,49 @@ pub(crate) enum Part {
     P16x16,
     P16x8,
     P8x16,
-    /// Four P_L0_8x8 sub-macroblocks.
+    /// Four 8x8 sub-macroblocks (P_L0_8x8; in B pictures direct, L0,
+    /// L1 or Bi each).
     P8x8,
+}
+
+/// Prediction of one partition of a B macroblock ([`MbInfo::dir`]).
+pub(crate) const DIR_L0: u8 = 0;
+pub(crate) const DIR_L1: u8 = 1;
+pub(crate) const DIR_BI: u8 = 2;
+/// B_Direct_8x8 sub-macroblock.
+pub(crate) const DIR_DIRECT: u8 = 3;
+
+/// Table 7-14 — `mb_type` of an inter B macroblock (not direct).
+pub(crate) fn b_mb_type(part: Part, dir: &[u8; 4]) -> u32 {
+    let pair = |a: u8, b: u8| match (a, b) {
+        (DIR_L0, DIR_L0) => 4,
+        (DIR_L1, DIR_L1) => 6,
+        (DIR_L0, DIR_L1) => 8,
+        (DIR_L1, DIR_L0) => 10,
+        (DIR_L0, DIR_BI) => 12,
+        (DIR_L1, DIR_BI) => 14,
+        (DIR_BI, DIR_L0) => 16,
+        (DIR_BI, DIR_L1) => 18,
+        _ => 20,
+    };
+    match part {
+        Part::P16x16 => 1 + u32::from(dir[0]),
+        Part::P16x8 => pair(dir[0], dir[2]),
+        Part::P8x16 => pair(dir[0], dir[1]) + 1,
+        Part::P8x8 => 22,
+    }
+}
+
+/// Table 7-18 — `sub_mb_type` of an 8x8 sub-macroblock of a B
+/// macroblock predicted as one block.
+#[inline]
+pub(crate) fn b_sub_mb_type(dir: u8) -> u32 {
+    match dir {
+        DIR_DIRECT => 0,
+        DIR_L0 => 1,
+        DIR_L1 => 2,
+        _ => 3,
+    }
 }
 
 /// What later macroblocks (and the writers) need to know about a coded
@@ -86,12 +141,19 @@ pub(crate) enum Part {
 pub(crate) struct MbInfo {
     pub class: Class,
     pub part: Part,
-    /// Motion vector of every 4x4 block.
-    pub mv: [Mv; 16],
-    /// Coded vector difference of the partition covering each block.
-    pub mvd: [Mv; 16],
-    /// Reference index per 8x8 block (-1: intra).
-    pub refi: [i8; 4],
+    /// B macroblocks of class `Inter`: how each 8x8 quadrant is
+    /// predicted (`DIR_*`). All `DIR_L0` in P pictures.
+    pub dir: [u8; 4],
+    /// Motion vector of every 4x4 block, per list; zero where the
+    /// list is not used.
+    pub mv: [[Mv; 16]; 2],
+    /// Coded vector difference of the partition covering each block,
+    /// per list; zero where none is coded (skipped / direct blocks,
+    /// unused lists).
+    pub mvd: [[Mv; 16]; 2],
+    /// Reference index per 8x8 block and list (-1: intra or list not
+    /// used).
+    pub refi: [[i8; 4]; 2],
     /// §9.2.1 `TotalCoeff` of every luma 4x4 block (for Intra_16x16:
     /// of its AC block); 0 for blocks that are not coded.
     pub nz: [u8; 16],
@@ -118,9 +180,10 @@ impl MbInfo {
         Self {
             class: Class::Skip,
             part: Part::P16x16,
-            mv: [(0, 0); 16],
-            mvd: [(0, 0); 16],
-            refi: [0; 4],
+            dir: [DIR_L0; 4],
+            mv: [[(0, 0); 16]; 2],
+            mvd: [[(0, 0); 16]; 2],
+            refi: [[0; 4], [-1; 4]],
             nz: [0; 16],
             nzc: [[0; 4]; 2],
             dc_cbf: 0,
@@ -146,6 +209,34 @@ impl MbInfo {
             Class::Skip => false,
             Class::I16 => true,
             _ => self.cbp_luma != 0 || self.cbp_chroma != 0,
+        }
+    }
+
+    /// Mark the macroblock intra: no motion in either list.
+    #[inline]
+    pub(crate) fn clear_motion(&mut self) {
+        self.refi = [[-1; 4]; 2];
+        self.mv = [[(0, 0); 16]; 2];
+        self.mvd = [[(0, 0); 16]; 2];
+        self.dir = [DIR_L0; 4];
+    }
+
+    /// Give the 4x4 blocks of a partition their motion in `list`
+    /// (`refi < 0`: the list is not used there).
+    #[inline]
+    pub(crate) fn set_motion(
+        &mut self,
+        list: usize,
+        (bx, by, bw, bh): (usize, usize, usize, usize),
+        refi: i8,
+        mv: Mv,
+    ) {
+        let mv = if refi < 0 { (0, 0) } else { mv };
+        for y in by..by + bh {
+            for x in bx..bx + bw {
+                self.mv[list][y * 4 + x] = mv;
+                self.refi[list][(y / 2) * 2 + x / 2] = refi;
+            }
         }
     }
 }
@@ -201,13 +292,22 @@ impl<'a> Nb<'a> {
     }
 }
 
-/// Motion data of the 4x4 block at `(x, y)` relative to the current
-/// macroblock (§6.4.12): `None` when the block is not available;
-/// otherwise its reference index (-1 for intra) and vector. `done`
-/// marks the blocks of the current macroblock already assigned.
+/// Motion data in `list` of the 4x4 block at `(x, y)` relative to the
+/// current macroblock (§6.4.12): `None` when the block is not
+/// available; otherwise its reference index (-1 for intra or when it
+/// does not use the list) and vector. `done` marks the blocks of the
+/// current macroblock already assigned.
 #[inline]
-fn motion_at(nb: &Nb<'_>, cur: &MbInfo, done: u16, x: i32, y: i32) -> Option<(i8, Mv)> {
-    let pick = |m: &MbInfo, x: usize, y: usize| (m.refi[(y / 2) * 2 + x / 2], m.mv[y * 4 + x]);
+fn motion_at(
+    nb: &Nb<'_>,
+    cur: &MbInfo,
+    done: u16,
+    x: i32,
+    y: i32,
+    list: usize,
+) -> Option<(i8, Mv)> {
+    let pick =
+        |m: &MbInfo, x: usize, y: usize| (m.refi[list][(y / 2) * 2 + x / 2], m.mv[list][y * 4 + x]);
     if y < 0 {
         if x < 0 {
             nb.topleft.map(|m| pick(m, 3, 3))
@@ -244,9 +344,9 @@ fn median3(a: i16, b: i16, c: i16) -> i16 {
     a.max(b).min(a.min(b).max(c))
 }
 
-/// §8.4.1.3 — the motion vector predictor of the partition whose
-/// top-left 4x4 block is `(bx, by)` and which is `bw` blocks wide,
-/// for reference index `refi`.
+/// §8.4.1.3 — the motion vector predictor in `list` of the partition
+/// whose top-left 4x4 block is `(bx, by)` and which is `bw` blocks
+/// wide, for reference index `refi`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn predict_mv(
     nb: &Nb<'_>,
@@ -256,14 +356,15 @@ pub(crate) fn predict_mv(
     by: usize,
     bw: usize,
     rule: MvpRule,
+    list: usize,
     refi: i8,
 ) -> Mv {
     let (x, y) = (bx as i32, by as i32);
-    let a = motion_at(nb, cur, done, x - 1, y);
-    let b = motion_at(nb, cur, done, x, y - 1);
+    let a = motion_at(nb, cur, done, x - 1, y, list);
+    let b = motion_at(nb, cur, done, x, y - 1, list);
     // §8.4.1.3.2 — C, replaced by D when C is not available.
-    let c = motion_at(nb, cur, done, x + bw as i32, y - 1)
-        .or_else(|| motion_at(nb, cur, done, x - 1, y - 1));
+    let c = motion_at(nb, cur, done, x + bw as i32, y - 1, list)
+        .or_else(|| motion_at(nb, cur, done, x - 1, y - 1, list));
     let hit = |n: Option<(i8, Mv)>| n.filter(|n| n.0 == refi).map(|n| n.1);
     match rule {
         MvpRule::PreferB => {
@@ -303,10 +404,59 @@ pub(crate) fn skip_mv(nb: &Nb<'_>) -> Mv {
     let (Some(l), Some(t)) = (nb.left, nb.top) else {
         return (0, 0);
     };
-    if (l.refi[1] == 0 && l.mv[3] == (0, 0)) || (t.refi[2] == 0 && t.mv[12] == (0, 0)) {
+    if (l.refi[0][1] == 0 && l.mv[0][3] == (0, 0)) || (t.refi[0][2] == 0 && t.mv[0][12] == (0, 0)) {
         return (0, 0);
     }
-    predict_mv(nb, &MbInfo::blank(0), 0, 0, 0, 4, MvpRule::Median, 0)
+    predict_mv(nb, &MbInfo::blank(0), 0, 0, 0, 4, MvpRule::Median, 0, 0)
+}
+
+/// Motion of a macroblock (or 8x8 sub-macroblock) predicted in
+/// spatial direct mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Direct {
+    /// Reference index per list (-1: the list is not used).
+    pub refi: [i8; 2],
+    /// Motion vector per list and 8x8 quadrant.
+    pub mv: [[Mv; 4]; 2],
+}
+
+/// §8.4.1.2.2 — spatial direct prediction of the current macroblock
+/// (`direct_8x8_inference_flag = 1`: one vector pair per 8x8
+/// quadrant). `col_zero[q]` is the `colZeroFlag` of quadrant `q`: the
+/// first list-1 picture is a short-term reference and its co-located
+/// corner block refers to its reference index 0 with a vector within
+/// ±1 quarter sample.
+pub(crate) fn spatial_direct(nb: &Nb<'_>, col_zero: [bool; 4]) -> Direct {
+    let blank = MbInfo::blank(0);
+    // MinPositive(x, y) of eq. 8-185.
+    let min_positive = |x: i8, y: i8| if x >= 0 && y >= 0 { x.min(y) } else { x.max(y) };
+    let mut refi = [-1i8; 2];
+    for (list, r) in refi.iter_mut().enumerate() {
+        let idx = |n: Option<(i8, Mv)>| n.map_or(-1, |n| n.0);
+        let a = idx(motion_at(nb, &blank, 0, -1, 0, list));
+        let b = idx(motion_at(nb, &blank, 0, 0, -1, list));
+        let c = idx(motion_at(nb, &blank, 0, 4, -1, list)
+            .or_else(|| motion_at(nb, &blank, 0, -1, -1, list)));
+        *r = min_positive(a, min_positive(b, c));
+    }
+    // directZeroPredictionFlag: neither list has a usable neighbour.
+    let zero = refi[0] < 0 && refi[1] < 0;
+    if zero {
+        refi = [0, 0];
+    }
+    let mut mv = [[(0, 0); 4]; 2];
+    for list in 0..2 {
+        if zero || refi[list] < 0 {
+            continue;
+        }
+        let mvp = predict_mv(nb, &blank, 0, 0, 0, 4, MvpRule::Median, list, refi[list]);
+        for q in 0..4 {
+            if !(refi[list] == 0 && col_zero[q]) {
+                mv[list][q] = mvp;
+            }
+        }
+    }
+    Direct { refi, mv }
 }
 
 /// The partitions of an inter macroblock in coding order:

@@ -2,6 +2,7 @@
 //! reconstruction must be what a decoder produces, for both entropy
 //! coders, and the two coders must reconstruct identically.
 
+use crate::encoder::halfpel::HalfPel;
 use crate::encoder::uni::picture::interpolate;
 use crate::encoder::{EncodedFrameRef, EncodedIdr, EncodedP, Encoder, EncoderConfig, YuvFrame};
 use crate::h264_decoder::H264CodecDecoder;
@@ -107,6 +108,8 @@ struct Extra {
     aq_strength: f32,
     /// Luma columns / rows of the coded picture that are padding.
     crop: (usize, usize),
+    /// B pictures between anchors.
+    bframes: usize,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -134,18 +137,38 @@ fn encode_with(
         cfg.profile_idc = 100;
     }
     cfg.max_num_ref_frames = nrefs as u32;
+    if extra.bframes > 0 {
+        // §A.2.2 — B slices need Main; both anchors of a B picture
+        // stay in the decoded picture buffer.
+        cfg.profile_idc = cfg.profile_idc.max(77);
+        cfg.max_num_ref_frames = cfg.max_num_ref_frames.max(2);
+    }
     let enc = Encoder::new(cfg);
     assert!(enc.uni_supported());
-    let mut stream = Vec::new();
-    let mut recons = Vec::new();
-    // Most recent first.
-    let mut dpb: Vec<Coded> = Vec::new();
-    for n in 0..frames {
+    let source = |n: usize| {
         let (y, mut u, mut v) = picture(w, h, n);
         if mono {
             u.clear();
             v.clear();
         }
+        (y, u, v)
+    };
+    let mut stream = Vec::new();
+    let mut recons: Vec<Vec<u8>> = vec![Vec::new(); frames];
+    // Anchors, most recent first, with their display index and
+    // interpolated planes.
+    let mut dpb: Vec<(Coded, usize, HalfPel)> = Vec::new();
+    let mut frame_num = 0u32;
+    let mut n = 0usize;
+    while n < frames {
+        // The next anchor in display order, then the pictures between
+        // it and the previous anchor as B pictures.
+        let anchor = if n == 0 {
+            0
+        } else {
+            (n + extra.bframes).min(frames - 1)
+        };
+        let (y, u, v) = source(anchor);
         let frame = YuvFrame {
             width: w as u32,
             height: h as u32,
@@ -153,21 +176,18 @@ fn encode_with(
             u: &u,
             v: &v,
         };
-        let coded = if n == 0 {
+        let coded = if anchor == 0 {
             Coded::Idr(enc.uni_idr(&frame, (qp - 3).max(0), None, cabac, effort))
         } else {
-            let planes: Vec<_> = dpb
-                .iter()
-                .map(|c| interpolate(c.frame_ref().recon_y, w, h, 1))
-                .collect();
-            let refs: Vec<_> = dpb.iter().map(|c| c.frame_ref()).zip(&planes).collect();
-            let (prev_y, _, _) = picture(w, h, n - 1);
+            let refs: Vec<_> = dpb.iter().map(|(c, _, hp)| (c.frame_ref(), hp)).collect();
+            let (prev_y, _, _) = picture(w, h, dpb[0].1);
+            frame_num += 1;
             Coded::P(enc.uni_p(
                 &frame,
                 &refs,
                 &prev_y,
-                n as u32,
-                2 * n as u32,
+                frame_num,
+                2 * anchor as u32,
                 qp,
                 None,
                 cabac,
@@ -176,9 +196,37 @@ fn encode_with(
         };
         let (bytes, ry, ru, rv) = coded.planes();
         stream.extend_from_slice(bytes);
-        recons.push([ry, ru, rv].concat());
-        dpb.insert(0, coded);
-        dpb.truncate(nrefs);
+        recons[anchor] = [ry, ru, rv].concat();
+        let hp = interpolate(coded.frame_ref().recon_y, w, h, 1);
+        for b in n..anchor {
+            let (y, u, v) = source(b);
+            let frame = YuvFrame {
+                width: w as u32,
+                height: h as u32,
+                y: &y,
+                u: &u,
+                v: &v,
+            };
+            let (prev, prev_idx, prev_hp) = &dpb[0];
+            // §7.4.3 — a non-reference picture carries PrevRefFrameNum + 1.
+            let e = enc.uni_b(
+                &frame,
+                (prev.frame_ref(), prev_hp),
+                (coded.frame_ref(), &hp),
+                ((b - prev_idx) as i32, (anchor - b) as i32),
+                frame_num + 1,
+                2 * b as u32,
+                (qp + 2).min(51),
+                None,
+                cabac,
+                effort,
+            );
+            stream.extend_from_slice(&e.annex_b);
+            recons[b] = [&e.recon_y[..], &e.recon_u[..], &e.recon_v[..]].concat();
+        }
+        dpb.insert(0, (coded, anchor, hp));
+        dpb.truncate(nrefs.max(1));
+        n = anchor + 1;
     }
     (stream, recons)
 }
@@ -395,6 +443,7 @@ fn padding_is_invisible_to_the_decisions() {
             let extra = Extra {
                 aq_strength: 1.0,
                 crop,
+                ..Extra::default()
             };
             let (stream, recons) = encode_with(w, h, frames, 28, cabac, 1, 2, false, extra);
             let decoded = decode(&stream);
@@ -407,4 +456,104 @@ fn padding_is_invisible_to_the_decisions() {
             }
         }
     }
+}
+
+/// B pictures: every option combination decodes to the encoder's
+/// reconstruction (display order), and both entropy coders
+/// reconstruct the same pictures.
+#[test]
+fn b_pictures_are_decoder_exact_and_entropy_independent() {
+    let (w, h, frames) = (96usize, 80usize, 8usize);
+    for qp in [16, 28, 40] {
+        for effort in 0..=2u8 {
+            for bframes in 1..=3usize {
+                let extra = Extra {
+                    bframes,
+                    ..Extra::default()
+                };
+                let mut by_coder = Vec::new();
+                for cabac in [false, true] {
+                    let (stream, recons) =
+                        encode_with(w, h, frames, qp, cabac, effort, 2, false, extra);
+                    let decoded = decode(&stream);
+                    assert_eq!(
+                        decoded.len(),
+                        frames,
+                        "qp {qp} effort {effort} bframes {bframes}"
+                    );
+                    for (n, (d, r)) in decoded.iter().zip(&recons).enumerate() {
+                        assert!(
+                            d == r,
+                            "qp {qp} effort {effort} bframes {bframes} cabac {cabac}: picture {n} \
+                             decodes differently from the encoder's reconstruction"
+                        );
+                    }
+                    by_coder.push((stream.len(), recons));
+                }
+                assert!(
+                    by_coder[0].1 == by_coder[1].1,
+                    "qp {qp} effort {effort} bframes {bframes}: CAVLC and CABAC differ"
+                );
+                assert!(by_coder[1].0 < by_coder[0].0);
+            }
+        }
+    }
+}
+
+/// B pictures with adaptive quantisation, cropping and 4:0:0.
+#[test]
+fn b_pictures_with_adaptive_quantisation_cropping_and_monochrome() {
+    let (w, h, frames) = (64usize, 48usize, 7usize);
+    for mono in [false, true] {
+        for crop in [(0usize, 0usize), (6, 10), (14, 2)] {
+            let extra = Extra {
+                aq_strength: 1.5,
+                crop,
+                bframes: 2,
+            };
+            let mut sets = Vec::new();
+            for cabac in [false, true] {
+                let (stream, recons) = encode_with(w, h, frames, 26, cabac, 1, 2, mono, extra);
+                let decoded = decode(&stream);
+                assert_eq!(decoded.len(), frames);
+                for (n, (d, r)) in decoded.iter().zip(&recons).enumerate() {
+                    assert!(
+                        *d == cropped(r, w, h, crop, mono),
+                        "mono {mono} crop {crop:?} cabac {cabac}: picture {n}"
+                    );
+                }
+                sets.push(recons);
+            }
+            assert!(sets[0] == sets[1]);
+        }
+    }
+}
+
+/// B pictures pay: at the same anchors' QP, the stream with two B
+/// pictures between anchors is smaller than the P-only stream and its
+/// worst picture is not much worse.
+#[test]
+fn b_pictures_cost_fewer_bits_than_p_pictures() {
+    let (w, h, frames) = (96usize, 80usize, 10usize);
+    let worst = |recons: &[Vec<u8>]| {
+        let mut worst = f64::INFINITY;
+        for (n, r) in recons.iter().enumerate() {
+            let (y, u, v) = picture(w, h, n);
+            worst = worst.min(psnr(&[y, u, v].concat(), r));
+        }
+        worst
+    };
+    let (ipp, ipp_recons) = encode(w, h, frames, 26, true, 1, 2, false);
+    let extra = Extra {
+        bframes: 2,
+        ..Extra::default()
+    };
+    let (ibbp, ibbp_recons) = encode_with(w, h, frames, 26, true, 1, 2, false, extra);
+    assert!(
+        ibbp.len() < ipp.len(),
+        "IBBP {} bytes, IPP {} bytes",
+        ibbp.len(),
+        ipp.len()
+    );
+    assert!(worst(&ibbp_recons) > worst(&ipp_recons) - 2.0);
 }

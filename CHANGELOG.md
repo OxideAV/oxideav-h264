@@ -35,6 +35,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **B pictures are decided by the shared mode-decision core**
+  (`encoder::uni`, session and registry encoder, both entropy
+  coders): B_Skip / B_Direct_16x16 with spatial direct prediction
+  (§8.4.1.2.2), one or two partitions each predicted from list 0,
+  list 1 or both (every Table 7-14 type), B_8x8 with direct / L0 /
+  L1 / Bi sub-macroblocks, Intra_16x16 / Intra_4x4 as alternatives —
+  each by `SSD + λ·bits`, so CAVLC and CABAC reconstruct identical B
+  pictures too. B pictures are coded `b_qp_offset` (new option,
+  default 2) coarser than P pictures under `rc=cqp` / `rc=crf`.
+  The older per-entropy-coder B paths remain behind the stateless
+  `Encoder::encode_b*` entry points.
+
+### Fixed
+
+- **`frame_num` of non-reference B pictures** (session / registry
+  encoder): they carried the preceding reference picture's
+  `frame_num`; §7.4.3 requires a different value (the exceptions
+  concern field pairs), i.e. that value plus one.
+
+### Changed
+
 - **Pictures that are not whole macroblocks: the decisions see the
   visible picture only** (shared mode-decision core). Distortion is
   summed over the visible samples, the motion search ignores the

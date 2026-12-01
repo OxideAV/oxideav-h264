@@ -14,10 +14,11 @@ use super::resid::{
     Quant, add4, chroma_dc_inverse, fdct4_diff, hadamard4, idct4, idct4_dc, luma_dc_inverse, satd,
     satd4, ssd, unscan,
 };
-use super::search::{Found, RefPic, Search, SubPel, predict_chroma, predict_luma};
+use super::search::{Found, RefPic, Search, SubPel, mvd_bits, predict_chroma, predict_luma};
 use super::{
-    BLK_X, BLK_Y, Class, MbCode, MbInfo, Mv, Nb, Part, Syntax, ZIGZAG, block_mask, nc_chroma,
-    nc_luma, partitions, predict_mv, predicted_i4_mode, skip_mv,
+    BLK_X, BLK_Y, Class, DIR_BI, DIR_DIRECT, DIR_L0, DIR_L1, Direct, Kind, MbCode, MbInfo, Mv,
+    MvpRule, Nb, Part, Syntax, ZIGZAG, b_mb_type, block_mask, nc_chroma, nc_luma, partitions,
+    predict_mv, predicted_i4_mode, skip_mv, spatial_direct,
 };
 
 /// Picture-level state of the analysis.
@@ -37,8 +38,17 @@ pub(crate) struct Pic<'a> {
     pub rec_y: Vec<u8>,
     pub rec_u: Vec<u8>,
     pub rec_v: Vec<u8>,
+    pub kind: Kind,
     /// RefPicList0 (empty for I pictures).
     pub refs: &'a [RefPic<'a>],
+    /// RefPicList1 (B pictures: one picture).
+    pub refs1: &'a [RefPic<'a>],
+    /// B pictures: `colZeroFlag` (§8.4.1.2.2) of every 8x8 quadrant,
+    /// four per macroblock.
+    pub col_zero: &'a [bool],
+    /// B pictures: display distances from the list-0 picture to this
+    /// one and from this one to the list-1 picture.
+    pub dist: (i32, i32),
     /// Source luma of the picture `refs[0]` was coded from (may be
     /// empty).
     pub prev_src_y: &'a [u8],
@@ -359,9 +369,7 @@ impl Pic<'_> {
         mb.info.class = Class::I16;
         mb.info.i16_mode = mode;
         mb.info.i4 = [2; 16];
-        mb.info.refi = [-1; 4];
-        mb.info.mv = [(0, 0); 16];
-        mb.info.mvd = [(0, 0); 16];
+        mb.info.clear_motion();
         mb.info.nz = [0; 16];
         let mut dcm = [0i32; 16];
         let (mut err_zero, mut err, mut bits) = (0i64, 0i64, 0u32);
@@ -416,9 +424,7 @@ impl Pic<'_> {
         let w = self.w;
         mb.info.class = Class::I4;
         mb.info.i4 = [2; 16];
-        mb.info.refi = [-1; 4];
-        mb.info.mv = [(0, 0); 16];
-        mb.info.mvd = [(0, 0); 16];
+        mb.info.clear_motion();
         mb.info.nz = [0; 16];
         mb.info.dc_cbf &= !1;
         mb.info.cbp_luma = 0;
@@ -486,7 +492,7 @@ impl Pic<'_> {
     /// Set the QP fields of a coded macroblock (§7.4.5) and return its
     /// Lagrangian cost.
     #[allow(clippy::too_many_arguments)]
-    fn finish(&self, at: &At<'_>, q: &Quant, chain_qp: u8, is_p: bool, t: &mut Trial) {
+    fn finish(&self, at: &At<'_>, q: &Quant, chain_qp: u8, t: &mut Trial) {
         let info = &mut t.mb.info;
         if info.has_qp_delta() {
             info.qp = q.qp as u8;
@@ -497,7 +503,7 @@ impl Pic<'_> {
         }
         let mut c = Counter::default();
         let sx = Syntax {
-            is_p,
+            kind: self.kind,
             nrefs: self.refs.len(),
             mono: self.mono,
         };
@@ -515,7 +521,6 @@ impl Pic<'_> {
         q: &Quant,
         qc: &Quant,
         chain_qp: u8,
-        is_p: bool,
         chroma: &(u8, [u8; 64], [u8; 64]),
         t: &mut Trial,
     ) {
@@ -531,7 +536,7 @@ impl Pic<'_> {
         );
         t.u = ru;
         t.v = rv;
-        self.finish(at, q, chain_qp, is_p, t);
+        self.finish(at, q, chain_qp, t);
     }
 
     /// Analyse one macroblock, store its reconstruction in the
@@ -545,8 +550,8 @@ impl Pic<'_> {
         q: &Quant,
         qc: &Quant,
         chain_qp: u8,
-        is_p: bool,
     ) -> MbCode {
+        let inter = self.kind != Kind::I;
         let at = At {
             mb_x,
             mb_y,
@@ -554,8 +559,12 @@ impl Pic<'_> {
         };
         let mut best = Trial::new(chain_qp);
         let mut inter_estimate = u32::MAX;
-        if is_p {
-            let r = self.analyse_inter(&at, q, qc, chain_qp);
+        if inter {
+            let r = if self.kind == Kind::B {
+                self.analyse_b(&at, q, qc, chain_qp)
+            } else {
+                self.analyse_inter(&at, q, qc, chain_qp)
+            };
             inter_estimate = r.estimate;
             if let Some(t) = r.best {
                 best = t;
@@ -570,7 +579,7 @@ impl Pic<'_> {
         // of the inter search cost.
         let (ranked, n) = self.rank_i16(&at);
         let try_intra =
-            !is_p || u64::from(ranked[0].0) * 4 < u64::from(inter_estimate) * 5 + 4 * 64;
+            !inter || u64::from(ranked[0].0) * 4 < u64::from(inter_estimate) * 5 + 4 * 64;
         if try_intra {
             let chroma = self.intra_chroma(&at, q);
             let n_modes = if self.effort >= 2 { n } else { 1 };
@@ -579,7 +588,7 @@ impl Pic<'_> {
                 let mut y = [0u8; 256];
                 self.code_i16(&at, q, &mut t.mb, mode, &mut y);
                 t.y = y;
-                self.finish_intra(&at, q, qc, chain_qp, is_p, &chroma, &mut t);
+                self.finish_intra(&at, q, qc, chain_qp, &chroma, &mut t);
                 if t.j < best.j {
                     best = t;
                 }
@@ -588,7 +597,7 @@ impl Pic<'_> {
             let mut y = [0u8; 256];
             self.code_i4(&at, q, &mut t.mb, &mut y);
             t.y = y;
-            self.finish_intra(&at, q, qc, chain_qp, is_p, &chroma, &mut t);
+            self.finish_intra(&at, q, qc, chain_qp, &chroma, &mut t);
             if t.j < best.j {
                 best = t;
             }
@@ -615,19 +624,24 @@ impl Pic<'_> {
         }
     }
 
-    /// Prediction of a whole macroblock from `info.mv` / `info.refi`.
-    fn predict_inter(
+    /// §8.4.2.2 / §8.4.2.3.1 — prediction of the `bw` x `bh` block (in
+    /// 4x4 units) at `(bx, by)` of the macroblock from the motion
+    /// `info` holds for it: one list, or the rounded mean of both.
+    fn predict_block(
         &self,
         at: &At<'_>,
         info: &MbInfo,
+        (bx, by, bw, bh): (usize, usize, usize, usize),
         y: &mut [u8; 256],
         u: &mut [u8; 64],
         v: &mut [u8; 64],
     ) {
         let (cw, ch) = (self.cw(), self.h / 2);
-        for &(bx, by, bw, bh, _) in partitions(info.part) {
-            let mv = info.mv[by * 4 + bx];
-            let refp = &self.refs[info.refi[(by / 2) * 2 + bx / 2] as usize];
+        let quad = (by / 2) * 2 + bx / 2;
+        let one = |list: usize, y: &mut [u8; 256], u: &mut [u8; 64], v: &mut [u8; 64]| {
+            let refs = if list == 0 { self.refs } else { self.refs1 };
+            let refp = &refs[info.refi[list][quad] as usize];
+            let mv = info.mv[list][by * 4 + bx];
             predict_luma(
                 refp,
                 at.mb_x * 16 + bx * 4,
@@ -640,7 +654,7 @@ impl Pic<'_> {
                 by * 4,
             );
             if self.mono {
-                continue;
+                return;
             }
             for (plane, out) in [(refp.u, &mut *u), (refp.v, &mut *v)] {
                 predict_chroma(
@@ -657,6 +671,44 @@ impl Pic<'_> {
                     by * 2,
                 );
             }
+        };
+        match (info.refi[0][quad] >= 0, info.refi[1][quad] >= 0) {
+            (true, false) => one(0, y, u, v),
+            (false, true) => one(1, y, u, v),
+            _ => {
+                one(0, y, u, v);
+                let (mut y1, mut u1, mut v1) = ([0u8; 256], [0u8; 64], [0u8; 64]);
+                one(1, &mut y1, &mut u1, &mut v1);
+                mean_into(y, &y1, 16, bw * 4, bh * 4, by * 64 + bx * 4);
+                if !self.mono {
+                    mean_into(u, &u1, 8, bw * 2, bh * 2, by * 16 + bx * 2);
+                    mean_into(v, &v1, 8, bw * 2, bh * 2, by * 16 + bx * 2);
+                }
+            }
+        }
+    }
+
+    /// The blocks a macroblock is predicted in: its partitions, or
+    /// the four 8x8 quadrants of a direct-predicted B macroblock.
+    fn prediction_blocks(&self, info: &MbInfo) -> &'static [(usize, usize, usize, usize, MvpRule)] {
+        if self.kind == Kind::B && matches!(info.class, Class::Skip | Class::Direct) {
+            partitions(Part::P8x8)
+        } else {
+            partitions(info.part)
+        }
+    }
+
+    /// Prediction of a whole macroblock from `info.mv` / `info.refi`.
+    fn predict_inter(
+        &self,
+        at: &At<'_>,
+        info: &MbInfo,
+        y: &mut [u8; 256],
+        u: &mut [u8; 64],
+        v: &mut [u8; 64],
+    ) {
+        for &(bx, by, bw, bh, _) in self.prediction_blocks(info) {
+            self.predict_block(at, info, (bx, by, bw, bh), y, u, v);
         }
     }
 
@@ -671,7 +723,7 @@ impl Pic<'_> {
         self.code_chroma(at, qc, &mut t.mb, [&pu, &pv], false, [&mut ru, &mut rv]);
         t.u = ru;
         t.v = rv;
-        self.finish(at, q, chain_qp, true, t);
+        self.finish(at, q, chain_qp, t);
         // The same motion with no residual at all: the block-level
         // decisions above each kept what paid for itself, but dropping
         // everything also drops coded_block_pattern's long codes and
@@ -687,7 +739,7 @@ impl Pic<'_> {
             z.y = py;
             z.u = pu;
             z.v = pv;
-            self.finish(at, q, chain_qp, true, &mut z);
+            self.finish(at, q, chain_qp, &mut z);
             if z.j < t.j {
                 *t = z;
             }
@@ -726,14 +778,14 @@ impl Pic<'_> {
         let mut skip: Option<Trial> = None;
         if search.valid(x, y, 16, 16, pskip) {
             let mut t = Trial::new(chain_qp);
-            t.mb.info.mv = [pskip; 16];
+            t.mb.info.mv[0] = [pskip; 16];
             let (mut py, mut pu, mut pv) = ([0u8; 256], [0u8; 64], [0u8; 64]);
             self.predict_inter(at, &t.mb.info, &mut py, &mut pu, &mut pv);
             // Would the residual vanish anyway? Then nothing can beat
             // the one-bit macroblock by more than its distortion.
             let mut probe = Trial::new(chain_qp);
             probe.mb.info.class = Class::Inter;
-            probe.mb.info.mv = [pskip; 16];
+            probe.mb.info.mv[0] = [pskip; 16];
             let mut ry = [0u8; 256];
             self.code_inter_luma(at, q, &mut probe.mb, &py, &mut ry);
             let (mut ru, mut rv) = ([0u8; 64], [0u8; 64]);
@@ -789,16 +841,16 @@ impl Pic<'_> {
         };
         push(pskip, 0);
         if let Some(m) = at.nb.left {
-            push(m.mv[3], m.refi[1]);
+            push(m.mv[0][3], m.refi[0][1]);
         }
         if let Some(m) = at.nb.top {
-            push(m.mv[12], m.refi[2]);
+            push(m.mv[0][12], m.refi[0][2]);
         }
         if let Some(m) = at.nb.topright {
-            push(m.mv[12], m.refi[2]);
+            push(m.mv[0][12], m.refi[0][2]);
         }
         if let Some(m) = at.nb.topleft {
-            push(m.mv[15], m.refi[3]);
+            push(m.mv[0][15], m.refi[0][3]);
         }
         let mbi = at.mb_y * self.w_mbs + at.mb_x;
         if let Some(t) = self.temporal.get(mbi * 4..mbi * 4 + 4) {
@@ -812,7 +864,7 @@ impl Pic<'_> {
         };
         let mut r16 = 0usize;
         for r in 0..nrefs {
-            let mvp = predict_mv(&at.nb, &blank, 0, 0, 0, 4, super::MvpRule::Median, r as i8);
+            let mvp = predict_mv(&at.nb, &blank, 0, 0, 0, 4, MvpRule::Median, 0, r as i8);
             // Constant motion: a vector grows with the temporal
             // distance of the reference it points into.
             let scale = |mv: Mv, from: usize| {
@@ -857,18 +909,18 @@ impl Pic<'_> {
             // 8x16 searches.
             let mut cur = blank;
             cur.class = Class::Inter;
-            cur.refi = [rr; 4];
+            cur.refi[0] = [rr; 4];
             let mut done = 0u16;
             let mut mv8 = [f16.mv; 4];
             let mut cost8 = lam(5 + 4 + 4 * ref_bits(r16));
             for (i, &(bx, by, bw, bh, rule)) in partitions(Part::P8x8).iter().enumerate() {
-                let mvp = predict_mv(&at.nb, &cur, done, bx, by, bw, rule, rr);
+                let mvp = predict_mv(&at.nb, &cur, done, bx, by, bw, rule, 0, rr);
                 let f = search.run(x + bx * 4, y + by * 4, 8, 8, mvp, &[f16.mv]);
                 mv8[i] = f.mv;
                 cost8 += f.cost;
                 for yy in by..by + bh {
                     for xx in bx..bx + bw {
-                        cur.mv[yy * 4 + xx] = f.mv;
+                        cur.mv[0][yy * 4 + xx] = f.mv;
                     }
                 }
                 done |= block_mask(bx, by, bw, bh);
@@ -880,12 +932,12 @@ impl Pic<'_> {
             ] {
                 let mut cur = blank;
                 cur.class = Class::Inter;
-                cur.refi = [rr; 4];
+                cur.refi[0] = [rr; 4];
                 let mut done = 0u16;
                 let mut cost = lam(3 + 2 * ref_bits(r16));
                 let mut mvs = [f16.mv; 4];
                 for (i, &(bx, by, bw, bh, rule)) in partitions(part).iter().enumerate() {
-                    let mvp = predict_mv(&at.nb, &cur, done, bx, by, bw, rule, rr);
+                    let mvp = predict_mv(&at.nb, &cur, done, bx, by, bw, rule, 0, rr);
                     let f: Found = search.run(
                         x + bx * 4,
                         y + by * 4,
@@ -897,7 +949,7 @@ impl Pic<'_> {
                     cost += f.cost;
                     for yy in by..by + bh {
                         for xx in bx..bx + bw {
-                            cur.mv[yy * 4 + xx] = f.mv;
+                            cur.mv[0][yy * 4 + xx] = f.mv;
                             mvs[(yy / 2) * 2 + xx / 2] = f.mv;
                         }
                     }
@@ -921,20 +973,20 @@ impl Pic<'_> {
             let info = &mut t.mb.info;
             info.class = Class::Inter;
             info.part = part;
-            info.refi = [rr; 4];
+            info.refi[0] = [rr; 4];
             for k in 0..16 {
-                info.mv[k] = mv8[(k / 8) * 2 + (k % 4) / 2];
+                info.mv[0][k] = mv8[(k / 8) * 2 + (k % 4) / 2];
             }
             // Vector differences against the predictors, in coding
             // order.
             let mut done = 0u16;
             for &(bx, by, bw, bh, rule) in partitions(part) {
-                let mvp = predict_mv(&at.nb, info, done, bx, by, bw, rule, rr);
-                let mv = info.mv[by * 4 + bx];
+                let mvp = predict_mv(&at.nb, info, done, bx, by, bw, rule, 0, rr);
+                let mv = info.mv[0][by * 4 + bx];
                 let d = (mv.0 - mvp.0, mv.1 - mvp.1);
                 for yy in by..by + bh {
                     for xx in bx..bx + bw {
-                        info.mvd[yy * 4 + xx] = d;
+                        info.mvd[0][yy * 4 + xx] = d;
                     }
                 }
                 done |= block_mask(bx, by, bw, bh);
@@ -946,7 +998,7 @@ impl Pic<'_> {
                 && r16 == 0
                 && t.mb.info.cbp_luma == 0
                 && t.mb.info.cbp_chroma == 0
-                && t.mb.info.mv[0] == pskip
+                && t.mb.info.mv[0][0] == pskip
             {
                 continue;
             }
@@ -958,6 +1010,420 @@ impl Pic<'_> {
             best,
             early: false,
             estimate: shapes[0].0,
+        }
+    }
+
+    /// Search-stage distortion of a prediction tile against the
+    /// source over the visible part of a block of the macroblock
+    /// (`blk` in 4x4 units), in the metric of the sub-sample search.
+    fn block_cost(&self, at: &At<'_>, blk: (usize, usize, usize, usize), pred: &[u8; 256]) -> u32 {
+        let (bx, by, bw, bh) = blk;
+        let (x, y) = (at.mb_x * 16 + bx * 4, at.mb_y * 16 + by * 4);
+        let vw = (bw * 4).min(self.vis_w.saturating_sub(x));
+        let vh = (bh * 4).min(self.vis_h.saturating_sub(y));
+        if vw == 0 || vh == 0 {
+            return 0;
+        }
+        let src = &self.src_y[y * self.w + x..];
+        let pred = &pred[by * 64 + bx * 4..];
+        if self.effort == 0 {
+            super::resid::sad(src, self.w, pred, 16, vw, vh)
+        } else {
+            satd(
+                src,
+                self.w,
+                pred,
+                16,
+                vw.next_multiple_of(4),
+                vh.next_multiple_of(4),
+            )
+        }
+    }
+
+    /// Inter analysis of a B macroblock: B_Skip / B_Direct_16x16
+    /// (spatial direct prediction), one or two partitions each
+    /// predicted from list 0, list 1 or both, and B_8x8 with direct,
+    /// L0, L1 or Bi 8x8 sub-macroblocks. The best shapes by search cost
+    /// are fully coded.
+    fn analyse_b(&self, at: &At<'_>, q: &Quant, qc: &Quant, chain_qp: u8) -> InterResult {
+        let (x, y) = (at.mb_x * 16, at.mb_y * 16);
+        let mbi = at.mb_y * self.w_mbs + at.mb_x;
+        let lambda16 = (q.lambda_abs * 16.0) as u32;
+        let searcher = |list: usize| Search {
+            src: self.src_y,
+            stride: self.w,
+            refp: if list == 0 {
+                &self.refs[0]
+            } else {
+                &self.refs1[0]
+            },
+            lambda16,
+            subpel: match self.effort {
+                0 => SubPel::Sad,
+                1 => SubPel::SatdQuarter,
+                _ => SubPel::Satd,
+            },
+            mv_limit: self.mv_limit,
+            vis: (self.vis_w, self.vis_h),
+        };
+        let search = [searcher(0), searcher(1)];
+        let lam = |bits: u32| (lambda16 * bits) >> 4;
+        let rate = |mv: Mv, mvp: Mv| lam(mvd_bits(mv, mvp));
+        let blank = {
+            let mut m = MbInfo::blank(chain_qp);
+            m.refi = [[-1; 4]; 2];
+            m
+        };
+        const QUADS: [(usize, usize, usize, usize); 4] =
+            [(0, 0, 2, 2), (2, 0, 2, 2), (0, 2, 2, 2), (2, 2, 2, 2)];
+
+        // Spatial direct prediction (§8.4.1.2.2).
+        let mut col_zero = [false; 4];
+        if let Some(c) = self.col_zero.get(mbi * 4..mbi * 4 + 4) {
+            col_zero.copy_from_slice(c);
+        }
+        let direct: Direct = spatial_direct(&at.nb, col_zero);
+        let direct_ok = (0..2).all(|l| {
+            direct.refi[l] < 0
+                || (0..4).all(|k| {
+                    search[l].valid(x + (k % 2) * 8, y + (k / 2) * 8, 8, 8, direct.mv[l][k])
+                })
+        });
+        let set_direct = |info: &mut MbInfo, k: usize| {
+            for l in 0..2 {
+                info.set_motion(l, QUADS[k], direct.refi[l], direct.mv[l][k]);
+                for yy in QUADS[k].1..QUADS[k].1 + 2 {
+                    for xx in QUADS[k].0..QUADS[k].0 + 2 {
+                        info.mvd[l][yy * 4 + xx] = (0, 0);
+                    }
+                }
+            }
+        };
+        let mut best: Option<Trial> = None;
+        let mut direct_y = [0u8; 256];
+        let mut estimate = u32::MAX;
+        if direct_ok {
+            let mut t = Trial::new(chain_qp);
+            t.mb.info.class = Class::Direct;
+            t.mb.info.dir = [DIR_DIRECT; 4];
+            for k in 0..4 {
+                set_direct(&mut t.mb.info, k);
+            }
+            let (mut py, mut pu, mut pv) = ([0u8; 256], [0u8; 64], [0u8; 64]);
+            self.predict_inter(at, &t.mb.info, &mut py, &mut pu, &mut pv);
+            direct_y = py;
+            estimate = self.block_cost(at, (0, 0, 4, 4), &py);
+            // The skipped form: the prediction as it is.
+            let mut skip = Trial::new(chain_qp);
+            skip.mb.info = t.mb.info;
+            skip.mb.info.class = Class::Skip;
+            skip.y = py;
+            skip.u = pu;
+            skip.v = pv;
+            skip.j = self.mb_ssd(at, &py, &pu, &pv) as f32 + q.lambda;
+            // The coded form.
+            let mut ry = [0u8; 256];
+            self.code_inter_luma(at, q, &mut t.mb, &py, &mut ry);
+            let (mut ru, mut rv) = ([0u8; 64], [0u8; 64]);
+            self.code_chroma(at, qc, &mut t.mb, [&pu, &pv], false, [&mut ru, &mut rv]);
+            if t.mb.info.cbp_luma == 0 && t.mb.info.cbp_chroma == 0 {
+                // Nothing of the residual survives quantisation. A B
+                // picture is not predicted from, so the prediction is
+                // taken as it is without looking further.
+                if self.effort < 2 {
+                    return InterResult {
+                        best: Some(skip),
+                        early: true,
+                        estimate,
+                    };
+                }
+            } else {
+                t.y = ry;
+                t.u = ru;
+                t.v = rv;
+                self.finish(at, q, chain_qp, &mut t);
+                if t.j < skip.j {
+                    skip = t;
+                }
+            }
+            best = Some(skip);
+        }
+
+        // One vector per list for the whole macroblock.
+        let scale = |mv: Mv, num: i32, den: i32| {
+            let s = |v: i16| (i32::from(v) * num / den.max(1)).clamp(-8000, 8000) as i16;
+            (s(mv.0), s(mv.1))
+        };
+        let (d0, d1) = self.dist;
+        let mut f16 = [Found {
+            mv: (0, 0),
+            cost: u32::MAX,
+        }; 2];
+        let mut mvp16 = [(0i16, 0i16); 2];
+        for l in 0..2 {
+            let mvp = predict_mv(&at.nb, &blank, 0, 0, 0, 4, MvpRule::Median, l, 0);
+            mvp16[l] = mvp;
+            let mut cands = [(0i16, 0i16); 8];
+            let mut n = 0;
+            let mut push = |mv: Mv, used: bool| {
+                if used && n < cands.len() {
+                    cands[n] = mv;
+                    n += 1;
+                }
+            };
+            push(direct.mv[l][0], direct.refi[l] >= 0);
+            if let Some(m) = at.nb.left {
+                push(m.mv[l][3], m.refi[l][1] >= 0);
+            }
+            if let Some(m) = at.nb.top {
+                push(m.mv[l][12], m.refi[l][2] >= 0);
+            }
+            if let Some(m) = at.nb.topright {
+                push(m.mv[l][12], m.refi[l][2] >= 0);
+            }
+            if let Some(m) = at.nb.topleft {
+                push(m.mv[l][15], m.refi[l][3] >= 0);
+            }
+            // The motion of the co-located macroblock of the list-1
+            // picture, split by the display distances.
+            if let Some(t) = self.temporal.get(mbi * 4..mbi * 4 + 4) {
+                for &mv in [t[0], t[3]].iter() {
+                    push(
+                        if l == 0 {
+                            scale(mv, d0, d0 + d1)
+                        } else {
+                            scale(mv, -d1, d0 + d1)
+                        },
+                        true,
+                    );
+                }
+            }
+            f16[l] = search[l].run(x, y, 16, 16, mvp, &cands[..n]);
+        }
+        // Luma prediction of a block from one list / both lists.
+        let luma_of = |l: usize, blk: (usize, usize, usize, usize), mv: Mv, out: &mut [u8; 256]| {
+            predict_luma(
+                search[l].refp,
+                x + blk.0 * 4,
+                y + blk.1 * 4,
+                blk.2 * 4,
+                blk.3 * 4,
+                mv,
+                out,
+                blk.0 * 4,
+                blk.1 * 4,
+            );
+        };
+        let bi_cost = |blk: (usize, usize, usize, usize), mv: [Mv; 2]| -> u32 {
+            let (mut a, mut b) = ([0u8; 256], [0u8; 256]);
+            luma_of(0, blk, mv[0], &mut a);
+            luma_of(1, blk, mv[1], &mut b);
+            mean_into(&mut a, &b, 16, blk.2 * 4, blk.3 * 4, blk.1 * 64 + blk.0 * 4);
+            self.block_cost(at, blk, &a)
+        };
+
+        /// A candidate partitioning with its search-stage cost.
+        #[derive(Clone, Copy)]
+        struct Shape {
+            cost: u32,
+            part: Part,
+            /// Per 8x8 quadrant.
+            dir: [u8; 4],
+            /// Per list and 8x8 quadrant.
+            mv: [[Mv; 4]; 2],
+        }
+        let mut shapes: Vec<Shape> = Vec::with_capacity(6);
+        let whole = (0, 0, 4, 4);
+        let bi16 = bi_cost(whole, [f16[0].mv, f16[1].mv])
+            + rate(f16[0].mv, mvp16[0])
+            + rate(f16[1].mv, mvp16[1]);
+        let mv16 = [[f16[0].mv; 4], [f16[1].mv; 4]];
+        // mb_type lengths: ue(1), ue(2) three bits, ue(3) five.
+        for (dir, cost) in [
+            (DIR_L0, f16[0].cost.saturating_add(lam(3))),
+            (DIR_L1, f16[1].cost.saturating_add(lam(3))),
+            (DIR_BI, bi16 + lam(5)),
+        ] {
+            shapes.push(Shape {
+                cost,
+                part: Part::P16x16,
+                dir: [dir; 4],
+                mv: mv16,
+            });
+        }
+        let best16 = shapes.iter().map(|s| s.cost).min().unwrap_or(u32::MAX);
+
+        // Pick the cheapest of L0 / L1 / Bi for a block given the two
+        // single-list search results.
+        let pick = |blk: (usize, usize, usize, usize), f: [Found; 2], mvp: [Mv; 2]| -> (u8, u32) {
+            let bi =
+                bi_cost(blk, [f[0].mv, f[1].mv]) + rate(f[0].mv, mvp[0]) + rate(f[1].mv, mvp[1]);
+            let mut out = (DIR_L0, f[0].cost);
+            if f[1].cost < out.1 {
+                out = (DIR_L1, f[1].cost);
+            }
+            if bi < out.1 {
+                out = (DIR_BI, bi);
+            }
+            out
+        };
+        let apply =
+            |cur: &mut MbInfo, blk: (usize, usize, usize, usize), dir: u8, f: [Found; 2]| {
+                cur.set_motion(0, blk, if dir == DIR_L1 { -1 } else { 0 }, f[0].mv);
+                cur.set_motion(1, blk, if dir == DIR_L0 { -1 } else { 0 }, f[1].mv);
+            };
+
+        if self.effort >= 1 && best16 > lam(24) + 64 {
+            // Four 8x8 sub-macroblocks; their vectors seed the
+            // two-partition searches.
+            let mut cur = blank;
+            cur.class = Class::Inter;
+            let mut done = 0u16;
+            let mut mv8 = mv16;
+            let mut dir8 = [DIR_L0; 4];
+            let mut cost8 = lam(ue_len(22));
+            for (k, &blk) in QUADS.iter().enumerate() {
+                let (bx, by, bw, bh) = blk;
+                let mut f = f16;
+                let mut mvp = [(0i16, 0i16); 2];
+                for l in 0..2 {
+                    mvp[l] = predict_mv(&at.nb, &cur, done, bx, by, bw, MvpRule::Median, l, 0);
+                    f[l] = search[l].run(x + bx * 4, y + by * 4, 8, 8, mvp[l], &[f16[l].mv]);
+                    mv8[l][k] = f[l].mv;
+                }
+                let (mut dir, mut cost) = pick(blk, f, mvp);
+                // sub_mb_type lengths: ue(1), ue(2) three bits, ue(3)
+                // five, ue(0) one.
+                cost += lam(if dir == DIR_BI { 5 } else { 3 });
+                if direct_ok {
+                    let c = self.block_cost(at, blk, &direct_y) + lam(1);
+                    if c <= cost {
+                        (dir, cost) = (DIR_DIRECT, c);
+                    }
+                }
+                dir8[k] = dir;
+                cost8 += cost;
+                if dir == DIR_DIRECT {
+                    set_direct(&mut cur, k);
+                } else {
+                    apply(&mut cur, blk, dir, f);
+                }
+                done |= block_mask(bx, by, bw, bh);
+            }
+            // Four direct sub-macroblocks are B_Direct_16x16.
+            if dir8 != [DIR_DIRECT; 4] {
+                shapes.push(Shape {
+                    cost: cost8,
+                    part: Part::P8x8,
+                    dir: dir8,
+                    mv: mv8,
+                });
+            }
+            for (part, seeds) in [
+                (Part::P16x8, [[0usize, 1], [2, 3]]),
+                (Part::P8x16, [[0, 2], [1, 3]]),
+            ] {
+                let mut cur = blank;
+                cur.class = Class::Inter;
+                let mut done = 0u16;
+                let mut cost = 0u32;
+                let mut dirs = [DIR_L0; 4];
+                let mut mvs = mv16;
+                for (i, &(bx, by, bw, bh, rule)) in partitions(part).iter().enumerate() {
+                    let blk = (bx, by, bw, bh);
+                    let mut f = f16;
+                    let mut mvp = [(0i16, 0i16); 2];
+                    for l in 0..2 {
+                        mvp[l] = predict_mv(&at.nb, &cur, done, bx, by, bw, rule, l, 0);
+                        f[l] = search[l].run(
+                            x + bx * 4,
+                            y + by * 4,
+                            bw * 4,
+                            bh * 4,
+                            mvp[l],
+                            &[f16[l].mv, mv8[l][seeds[i][0]], mv8[l][seeds[i][1]]],
+                        );
+                    }
+                    let (dir, c) = pick(blk, f, mvp);
+                    cost += c;
+                    apply(&mut cur, blk, dir, f);
+                    for k in seeds[i] {
+                        dirs[k] = dir;
+                        mvs[0][k] = f[0].mv;
+                        mvs[1][k] = f[1].mv;
+                    }
+                    done |= block_mask(bx, by, bw, bh);
+                }
+                shapes.push(Shape {
+                    cost: cost + lam(ue_len(b_mb_type(part, &dirs))),
+                    part,
+                    dir: dirs,
+                    mv: mvs,
+                });
+            }
+        }
+        shapes.sort_by_key(|s| s.cost);
+        estimate = estimate.min(shapes[0].cost);
+        let n_trials = match self.effort {
+            0 => 1,
+            1 => 2,
+            _ => 4,
+        };
+        for shape in shapes.iter().take(n_trials) {
+            let mut t = Trial::new(chain_qp);
+            let info = &mut t.mb.info;
+            info.class = Class::Inter;
+            info.part = shape.part;
+            info.dir = shape.dir;
+            info.refi = [[-1; 4]; 2];
+            // Motion and vector differences in coding order.
+            let mut done = 0u16;
+            for &(bx, by, bw, bh, rule) in partitions(shape.part) {
+                let k = (by / 2) * 2 + bx / 2;
+                let dir = shape.dir[k];
+                if dir == DIR_DIRECT {
+                    set_direct(info, k);
+                } else {
+                    for l in 0..2 {
+                        let used = dir == DIR_BI || dir == l as u8;
+                        let mv = shape.mv[l][k];
+                        let d = if used {
+                            let mvp = predict_mv(&at.nb, info, done, bx, by, bw, rule, l, 0);
+                            (mv.0 - mvp.0, mv.1 - mvp.1)
+                        } else {
+                            (0, 0)
+                        };
+                        info.set_motion(l, (bx, by, bw, bh), if used { 0 } else { -1 }, mv);
+                        for yy in by..by + bh {
+                            for xx in bx..bx + bw {
+                                info.mvd[l][yy * 4 + xx] = d;
+                            }
+                        }
+                    }
+                }
+                done |= block_mask(bx, by, bw, bh);
+            }
+            self.trial_inter(at, q, qc, chain_qp, &mut t);
+            if best.as_ref().is_none_or(|b| t.j < b.j) {
+                best = Some(t);
+            }
+        }
+        InterResult {
+            best,
+            early: false,
+            estimate,
+        }
+    }
+}
+
+/// §8.4.2.3.1 default weighted bi-prediction: `a = (a + b + 1) >> 1`
+/// over the `w` x `h` block at offset `o` of two `stride`-wide tiles.
+fn mean_into(a: &mut [u8], b: &[u8], stride: usize, w: usize, h: usize, o: usize) {
+    for r in 0..h {
+        let a = &mut a[o + r * stride..][..w];
+        let b = &b[o + r * stride..][..w];
+        for (a, &b) in a.iter_mut().zip(b) {
+            *a = ((u16::from(*a) + u16::from(b) + 1) >> 1) as u8;
         }
     }
 }
