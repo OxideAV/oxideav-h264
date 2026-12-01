@@ -159,6 +159,50 @@ fn registry_streams_are_identical_at_every_budget() {
             ],
             8,
         ),
+        // Round 497 — the macroblock rows of a picture are analysed as
+        // a wavefront: adaptive quantisation (the QP_Y,PRED chain
+        // crosses rows), the quality-targeted mode (pictures are
+        // measured and re-coded), the 8x8 transform, more rows than
+        // workers and fewer.
+        (
+            176,
+            144,
+            PixelFormat::Yuv420P,
+            &[("qp", "27"), ("aq_strength", "2"), ("refs", "3")],
+            5,
+        ),
+        (
+            176,
+            144,
+            PixelFormat::Yuv420P,
+            &[
+                ("rc", "crf"),
+                ("crf", "24"),
+                ("cabac", "true"),
+                ("bframes", "2"),
+                ("transform_8x8", "true"),
+            ],
+            8,
+        ),
+        (
+            170,
+            30,
+            PixelFormat::Yuv420P,
+            &[("rc", "crf"), ("crf", "20"), ("effort", "2")],
+            4,
+        ),
+        (
+            16,
+            160,
+            PixelFormat::Gray8,
+            &[
+                ("qp", "25"),
+                ("aq_strength", "1"),
+                ("transform_8x8", "true"),
+                ("bframes", "1"),
+            ],
+            5,
+        ),
     ];
     for (w, h, pf, opts, frames) in cases {
         let serial = encode(*w, *h, *pf, opts, *frames, 1);

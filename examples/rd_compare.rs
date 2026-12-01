@@ -7,13 +7,14 @@
 // it also encodes the clip with a black-box encoder at the same QPs
 // (`ffmpeg -c:v libx264 -preset medium -threads 1 -bf <ref-bf> -g <gop> -qp N`,
 // or with `--ref-x264` the stand-alone binary: `x264 --preset medium
-// --threads 1 --bframes <ref-bf> --keyint <gop> --min-keyint <gop> --qp N`)
+// --threads 1 --bframes <ref-bf> --keyint <gop> --min-keyint <gop> --qp N`);
+// `--ref-cavlc` adds `-coder 0` / `--no-cabac` to the reference.
 // and reports, per QP, the size ratio at equal PSNR plus the
 // Bjontegaard delta-rate over the whole QP range.
 //
 // Usage:
 //   rd_compare <clip.yuv> <width> <height> [--qps 16,20,24,28,32,36]
-//              [--gop 24] [--fps 24] [--ref | --ref-x264] [--ref-bf N] [--work <dir>]
+//              [--gop 24] [--fps 24] [--ref | --ref-x264] [--ref-bf N] [--ref-cavlc] [--work <dir>]
 //              [--threads N] [key=value ...]
 //
 // `key=value` pairs are encoder options (`cabac=true`, `effort=2`, ...).
@@ -52,6 +53,8 @@ struct Args {
     ref_x264: bool,
     /// B pictures of the reference encoder.
     ref_bf: u32,
+    /// Reference encoder with CAVLC entropy coding.
+    ref_cavlc: bool,
     tools: bool,
     work: PathBuf,
     threads: usize,
@@ -74,6 +77,7 @@ fn parse_args() -> Args {
         reference: false,
         ref_x264: false,
         ref_bf: 0,
+        ref_cavlc: false,
         tools: true,
         work: std::env::temp_dir(),
         threads: 1,
@@ -96,6 +100,7 @@ fn parse_args() -> Args {
                 a.reference = true;
                 a.ref_x264 = true;
             }
+            "--ref-cavlc" => a.ref_cavlc = true,
             "--ref-bf" => a.ref_bf = it.next().expect("--ref-bf N").parse().expect("bf"),
             "--no-tools" => a.tools = false,
             "--work" => a.work = PathBuf::from(it.next().expect("--work dir")),
@@ -212,6 +217,11 @@ fn encode_reference(a: &Args, qp: u32, out: &Path) -> f64 {
                 "--min-keyint",
                 &a.gop.to_string(),
             ])
+            .args(if a.ref_cavlc {
+                &["--no-cabac"][..]
+            } else {
+                &[]
+            })
             .args(["--qp", &qp.to_string(), "-o"])
             .arg(out)
             .arg(&a.clip));
@@ -224,6 +234,11 @@ fn encode_reference(a: &Args, qp: u32, out: &Path) -> f64 {
         .arg(&a.clip)
         .args(["-c:v", "libx264", "-preset", "medium", "-threads", "1"])
         .args(["-bf", &a.ref_bf.to_string(), "-g", &a.gop.to_string()])
+        .args(if a.ref_cavlc {
+            &["-coder", "0"][..]
+        } else {
+            &[]
+        })
         .args(["-qp", &qp.to_string()])
         .args(["-f", "h264"])
         .arg(out));

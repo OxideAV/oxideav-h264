@@ -5,7 +5,7 @@ use super::cabac::CabacSlice;
 use super::decide::Pic;
 use super::resid::Quant;
 use super::search::RefPic;
-use super::{BLK_X, BLK_Y, Class, Kind, MbInfo, Mv, Nb, Syntax, cabac, cavlc};
+use super::{BLK_X, BLK_Y, Class, Kind, MbCode, MbInfo, Mv, Nb, Syntax, cabac, cavlc};
 use crate::encoder::bitstream::BitWriter;
 use crate::encoder::deblock::{MbDeblockInfo, deblock_recon_with_chroma_array_type};
 use crate::encoder::halfpel::HalfPel;
@@ -20,6 +20,8 @@ use crate::encoder::{
 };
 use crate::nal::NalUnitType;
 use crate::transform::qp_y_to_qp_c;
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, OnceLock};
 
 /// What the slice-data loop returns.
 struct Coded {
@@ -30,6 +32,56 @@ struct Coded {
     rec_u: Vec<u8>,
     rec_v: Vec<u8>,
     grid: Vec<MbInfo>,
+}
+
+/// One analysed macroblock row.
+struct RowOut {
+    mbs: Vec<MbCode>,
+    /// Its unfiltered reconstruction: 16 luma lines, 8 chroma lines.
+    y: Vec<u8>,
+    u: Vec<u8>,
+    v: Vec<u8>,
+}
+
+/// What a macroblock row publishes for the row below while it is
+/// analysed: its macroblock records and its bottom sample line, and
+/// how many macroblocks of both are there.
+struct RowShared {
+    done: Mutex<usize>,
+    more: Condvar,
+    infos: Vec<OnceLock<MbInfo>>,
+    bottom_y: Vec<AtomicU8>,
+    bottom_u: Vec<AtomicU8>,
+    bottom_v: Vec<AtomicU8>,
+}
+
+impl RowShared {
+    fn new(w_mbs: usize, w: usize, cw: usize) -> Self {
+        Self {
+            done: Mutex::new(0),
+            more: Condvar::new(),
+            infos: (0..w_mbs).map(|_| OnceLock::new()).collect(),
+            bottom_y: (0..w).map(|_| AtomicU8::new(0)).collect(),
+            bottom_u: (0..cw).map(|_| AtomicU8::new(0)).collect(),
+            bottom_v: (0..cw).map(|_| AtomicU8::new(0)).collect(),
+        }
+    }
+
+    /// Block until at least `need` macroblocks are published; returns
+    /// how many are.
+    fn wait_for(&self, need: usize) -> usize {
+        let mut done = self.done.lock().expect("row state");
+        while *done < need {
+            done = self.more.wait(done).expect("row state");
+        }
+        *done
+    }
+
+    /// Announce that `count` macroblocks are published.
+    fn advance(&self, count: usize) {
+        *self.done.lock().expect("row state") = count;
+        self.more.notify_all();
+    }
 }
 
 /// What a slice is coded from.
@@ -131,31 +183,113 @@ impl Encoder {
             mono,
             t8: self.cfg.transform_8x8,
         };
-        let chroma_len = if mono { 0 } else { w * h / 4 };
-        let mut pic = Pic {
-            src_y: frame.y,
-            src_u: frame.u,
-            src_v: frame.v,
-            w,
-            h,
-            w_mbs,
-            vis_w,
-            vis_h,
-            rec_y: vec![0u8; w * h],
-            rec_u: vec![0u8; chroma_len],
-            rec_v: vec![0u8; chroma_len],
-            kind,
-            refs,
-            refs1,
-            col_zero,
-            dist,
-            prev_src_y,
-            temporal,
-            effort,
-            t8: self.cfg.transform_8x8,
-            mv_limit: self.uni_mv_limit(),
-            mono,
+        let (cw, ch) = if mono { (0, 0) } else { (w / 2, h / 2) };
+        let transform_8x8 = self.cfg.transform_8x8;
+        let mv_limit = self.uni_mv_limit();
+        let shared: Vec<RowShared> = (0..h_mbs).map(|_| RowShared::new(w_mbs, w, cw)).collect();
+
+        // Analysis of one macroblock row at the row quantiser
+        // `want_qp`; `start_chain` is QP_Y,PRED of its first macroblock
+        // as the decisions see it. The row reads the row above — its
+        // macroblock records and its bottom sample line — as that row
+        // publishes them, and publishes its own.
+        let analyse_row = |mb_y: usize, want_qp: i32, start_chain: u8| -> RowOut {
+            let top = mb_y > 0;
+            let lines = if top { 32 } else { 16 };
+            let mut pic = Pic {
+                src_y: frame.y,
+                src_u: frame.u,
+                src_v: frame.v,
+                w,
+                h,
+                w_mbs,
+                vis_w,
+                vis_h,
+                rec_y: vec![0u8; lines * w],
+                rec_u: vec![0u8; lines / 2 * cw],
+                rec_v: vec![0u8; lines / 2 * cw],
+                kind,
+                refs,
+                refs1,
+                col_zero,
+                dist,
+                prev_src_y,
+                temporal,
+                effort,
+                t8: transform_8x8,
+                mv_limit,
+                mono,
+            };
+            let row_q = (Quant::new(want_qp), Quant::new(qp_y_to_qp_c(want_qp, 0)));
+            let mut above = vec![MbInfo::blank(0); if top { w_mbs } else { 0 }];
+            // Macroblocks of the row above taken over so far.
+            let mut have = 0usize;
+            let mut cur: Vec<MbInfo> = Vec::with_capacity(w_mbs);
+            let mut mbs: Vec<MbCode> = Vec::with_capacity(w_mbs);
+            let mut chain_qp = start_chain;
+            let me = &shared[mb_y];
+            for mb_x in 0..w_mbs {
+                // The neighbours above reach one macroblock to the
+                // right (§6.4.9 mbAddrC).
+                let need = (mb_x + 2).min(w_mbs);
+                if top && have < need {
+                    let up = &shared[mb_y - 1];
+                    let avail = up.wait_for(need);
+                    for (x, slot) in above.iter_mut().enumerate().take(avail).skip(have) {
+                        *slot = *up.infos[x].get().expect("published macroblock");
+                    }
+                    for c in have * 16..avail * 16 {
+                        pic.rec_y[15 * w + c] = up.bottom_y[c].load(Ordering::Relaxed);
+                    }
+                    if !mono {
+                        for c in have * 8..avail * 8 {
+                            pic.rec_u[7 * cw + c] = up.bottom_u[c].load(Ordering::Relaxed);
+                            pic.rec_v[7 * cw + c] = up.bottom_v[c].load(Ordering::Relaxed);
+                        }
+                    }
+                    have = avail;
+                }
+                // §7.4.5 — mb_qp_delta reaches −26..=25 from QP_Y,PRED.
+                let mb_q = aq.as_ref().and_then(|aq| {
+                    let chain = i32::from(chain_qp);
+                    let qp = (want_qp + i32::from(aq[mb_y * w_mbs + mb_x]))
+                        .clamp(0, 51)
+                        .clamp(chain - 26, chain + 25);
+                    (qp != want_qp).then(|| (Quant::new(qp), Quant::new(qp_y_to_qp_c(qp, 0))))
+                });
+                let (q, qc) = mb_q.as_ref().map_or((&row_q.0, &row_q.1), |p| (&p.0, &p.1));
+                let nb = Nb::rows(top.then_some(&above[..]), &cur, mb_x);
+                let mb = pic.analyse(nb, mb_x, mb_y, q, qc, chain_qp);
+                chain_qp = mb.info.qp;
+                cur.push(mb.info);
+                // Publish the macroblock for the row below.
+                let _ = me.infos[mb_x].set(mb.info);
+                let line = (lines - 1) * w + mb_x * 16;
+                for c in 0..16 {
+                    me.bottom_y[mb_x * 16 + c].store(pic.rec_y[line + c], Ordering::Relaxed);
+                }
+                if !mono {
+                    let line = (lines / 2 - 1) * cw + mb_x * 8;
+                    for c in 0..8 {
+                        me.bottom_u[mb_x * 8 + c].store(pic.rec_u[line + c], Ordering::Relaxed);
+                        me.bottom_v[mb_x * 8 + c].store(pic.rec_v[line + c], Ordering::Relaxed);
+                    }
+                }
+                me.advance(mb_x + 1);
+                mbs.push(mb);
+            }
+            let own = lines - 16;
+            RowOut {
+                mbs,
+                y: pic.rec_y[own * w..].to_vec(),
+                u: pic.rec_u[own / 2 * cw..].to_vec(),
+                v: pic.rec_v[own / 2 * cw..].to_vec(),
+            }
         };
+
+        let mut rec_y = vec![0u8; w * h];
+        let mut rec_u = vec![0u8; cw * ch];
+        let mut rec_v = vec![0u8; cw * ch];
         let mut grid = vec![MbInfo::blank(frame_qp as u8); w_mbs * h_mbs];
         let mut cab = cabac_on.then(|| {
             // §7.3.4 — cabac_alignment_one_bit.
@@ -165,66 +299,128 @@ impl Encoder {
             CabacSlice::new(kind, frame_qp)
         });
         let mut chain_qp = frame_qp as u8;
-        let mut want_qp = frame_qp;
         let mut pending_skip = 0u32;
-        for mb_y in 0..h_mbs {
-            // Row-level QP modulation against the slice budget (rate
-            // controlled sessions): compare the bits spent with the
-            // pro-rata share, react by up to +2 / −1 per row inside
-            // frame_qp −2..+6; undershoot is trusted only once 60 % of
-            // the slice proved cheap.
-            if let Some(budget) = row_budget_bits
-                && mb_y > 0
-                && budget > 0
-            {
-                let frac = mb_y as f64 / h_mbs as f64;
-                let spent = sw.bits_emitted() + cab.as_ref().map_or(0, |c| c.enc.bits_emitted());
-                let ratio = (spent as f64).max(1.0) / (budget as f64 * frac).max(1.0);
-                let adj = if ratio >= 1.0 {
-                    (6.0 * ratio.log2()).round() as i32
-                } else {
-                    (3.0 * ratio.log2()).round() as i32
-                };
-                let mut new_want = frame_qp + adj;
-                if new_want < frame_qp && frac < 0.6 {
-                    new_want = frame_qp;
+        // Take a finished row: the true QP_Y,PRED chain (§7.4.5) —
+        // a macroblock without mb_qp_delta has the QP of the one
+        // before it in decoding order, the others code their distance
+        // to it —, the reconstruction, the syntax.
+        let mut commit_row =
+            |mb_y: usize, mut row: RowOut, sw: &mut BitWriter, cab: &mut Option<CabacSlice>| {
+                rec_y[mb_y * 16 * w..][..16 * w].copy_from_slice(&row.y);
+                if !mono {
+                    rec_u[mb_y * 8 * cw..][..8 * cw].copy_from_slice(&row.u);
+                    rec_v[mb_y * 8 * cw..][..8 * cw].copy_from_slice(&row.v);
                 }
-                want_qp = new_want
-                    .clamp(want_qp - 1, want_qp + 2)
-                    .clamp(frame_qp - 2, frame_qp + 6)
-                    .clamp(0, 51);
-            }
-            let row_q = (Quant::new(want_qp), Quant::new(qp_y_to_qp_c(want_qp, 0)));
-            for mb_x in 0..w_mbs {
-                let i = mb_y * w_mbs + mb_x;
-                // §7.4.5 — mb_qp_delta reaches −26..=25 from QP_Y,PRED.
-                let mb_q = aq.as_ref().and_then(|aq| {
-                    let chain = i32::from(chain_qp);
-                    let qp = (want_qp + i32::from(aq[i]))
-                        .clamp(0, 51)
-                        .clamp(chain - 26, chain + 25);
-                    (qp != want_qp).then(|| (Quant::new(qp), Quant::new(qp_y_to_qp_c(qp, 0))))
-                });
-                let (q, qc) = mb_q.as_ref().map_or((&row_q.0, &row_q.1), |p| (&p.0, &p.1));
-                let mb = pic.analyse(&grid, mb_x, mb_y, q, qc, chain_qp);
-                let nb = Nb::at(&grid, w_mbs, mb_x, mb_y);
-                let last = i + 1 == w_mbs * h_mbs;
-                match &mut cab {
-                    Some(st) => cabac::write_mb(st, &mb, &nb, sx, last),
-                    None => {
-                        if mb.info.class == Class::Skip {
-                            pending_skip += 1;
-                        } else {
-                            if kind != Kind::I {
-                                sw.ue(pending_skip);
-                                pending_skip = 0;
+                for (mb_x, mb) in row.mbs.iter_mut().enumerate() {
+                    let i = mb_y * w_mbs + mb_x;
+                    let info = &mut mb.info;
+                    if info.has_qp_delta() {
+                        info.qp_delta = (i32::from(info.qp) - i32::from(chain_qp)) as i8;
+                    } else {
+                        info.qp = chain_qp;
+                        info.qp_delta = 0;
+                    }
+                    chain_qp = info.qp;
+                    let nb = Nb::at(&grid, w_mbs, mb_x, mb_y);
+                    let last = i + 1 == w_mbs * h_mbs;
+                    match cab {
+                        Some(st) => cabac::write_mb(st, mb, &nb, sx, last),
+                        None => {
+                            if mb.info.class == Class::Skip {
+                                pending_skip += 1;
+                            } else {
+                                if kind != Kind::I {
+                                    sw.ue(pending_skip);
+                                    pending_skip = 0;
+                                }
+                                cavlc::write_mb(sw, mb, &nb, sx);
                             }
-                            cavlc::write_mb(&mut sw, &mb, &nb, sx);
                         }
                     }
+                    grid[i] = mb.info;
                 }
-                chain_qp = mb.info.qp;
-                grid[i] = mb.info;
+                chain_qp
+            };
+
+        match row_budget_bits.filter(|&b| b > 0) {
+            // Rate-controlled picture: the rows in sequence, each at
+            // a quantiser chosen from the bits spent on those before.
+            Some(budget) => {
+                let mut want_qp = frame_qp;
+                let mut chain = frame_qp as u8;
+                for mb_y in 0..h_mbs {
+                    // Row-level QP modulation against the slice
+                    // budget: compare the bits spent with the pro-rata
+                    // share, react by up to +2 / −1 per row inside
+                    // frame_qp −2..+6; undershoot is trusted only once
+                    // 60 % of the slice proved cheap.
+                    if mb_y > 0 {
+                        let frac = mb_y as f64 / h_mbs as f64;
+                        let spent =
+                            sw.bits_emitted() + cab.as_ref().map_or(0, |c| c.enc.bits_emitted());
+                        let ratio = (spent as f64).max(1.0) / (budget as f64 * frac).max(1.0);
+                        let adj = if ratio >= 1.0 {
+                            (6.0 * ratio.log2()).round() as i32
+                        } else {
+                            (3.0 * ratio.log2()).round() as i32
+                        };
+                        let mut new_want = frame_qp + adj;
+                        if new_want < frame_qp && frac < 0.6 {
+                            new_want = frame_qp;
+                        }
+                        want_qp = new_want
+                            .clamp(want_qp - 1, want_qp + 2)
+                            .clamp(frame_qp - 2, frame_qp + 6)
+                            .clamp(0, 51);
+                    }
+                    let row = analyse_row(mb_y, want_qp, chain);
+                    chain = commit_row(mb_y, row, &mut sw, &mut cab);
+                }
+            }
+            // Otherwise the rows are analysed as a wavefront on the
+            // worker budget — a row needs the row above only up to one
+            // macroblock to its right — and written afterwards. Every
+            // row starts its decisions from the picture QP as
+            // QP_Y,PRED, whatever the budget, so the stream does not
+            // depend on it.
+            None => {
+                let start = frame_qp as u8;
+                let workers = self.cfg.threads.clamp(1, h_mbs.max(1));
+                let mut rows: Vec<Option<RowOut>> = (0..h_mbs).map(|_| None).collect();
+                if workers <= 1 {
+                    for (mb_y, slot) in rows.iter_mut().enumerate() {
+                        *slot = Some(analyse_row(mb_y, frame_qp, start));
+                    }
+                } else {
+                    // Rows are claimed in order, so the row above a
+                    // claimed row is always in progress or finished.
+                    let next = AtomicUsize::new(0);
+                    let work = || {
+                        let mut done = Vec::new();
+                        loop {
+                            let mb_y = next.fetch_add(1, Ordering::Relaxed);
+                            if mb_y >= h_mbs {
+                                break;
+                            }
+                            done.push((mb_y, analyse_row(mb_y, frame_qp, start)));
+                        }
+                        done
+                    };
+                    let done: Vec<(usize, RowOut)> = std::thread::scope(|s| {
+                        let handles: Vec<_> = (1..workers).map(|_| s.spawn(work)).collect();
+                        let mut all = work();
+                        for h in handles {
+                            all.extend(h.join().expect("row worker"));
+                        }
+                        all
+                    });
+                    for (mb_y, row) in done {
+                        rows[mb_y] = Some(row);
+                    }
+                }
+                for (mb_y, row) in rows.into_iter().enumerate() {
+                    commit_row(mb_y, row.expect("every row analysed"), &mut sw, &mut cab);
+                }
             }
         }
         let rbsp = match cab {
@@ -241,19 +437,12 @@ impl Encoder {
                 sw.into_bytes()
             }
         };
-        let Pic {
-            mut rec_y,
-            mut rec_u,
-            mut rec_v,
-            ..
-        } = pic;
         // §8.7 — deblock the finished picture.
         let ids: [Vec<i32>; 2] = [
             refs.iter().map(|r| r.id).collect(),
             refs1.iter().map(|r| r.id).collect(),
         ];
         let dbl: Vec<MbDeblockInfo> = grid.iter().map(|m| deblock_info(m, &ids)).collect();
-        let (cw, ch) = if mono { (0, 0) } else { (w / 2, h / 2) };
         deblock_recon_with_chroma_array_type(
             w as u32,
             h as u32,

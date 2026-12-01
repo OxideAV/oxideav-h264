@@ -314,6 +314,18 @@ impl<'a> Nb<'a> {
             topright: (mb_y > 0 && mb_x + 1 < w_mbs).then(|| &grid[i - w_mbs + 1]),
         }
     }
+
+    /// The neighbours of macroblock `mb_x` from the macroblock row
+    /// above (`None` in the first row; complete at least up to
+    /// `mb_x + 1`) and the macroblocks of its own row coded so far.
+    pub(crate) fn rows(above: Option<&'a [MbInfo]>, cur: &'a [MbInfo], mb_x: usize) -> Self {
+        Self {
+            left: (mb_x > 0).then(|| &cur[mb_x - 1]),
+            top: above.map(|a| &a[mb_x]),
+            topleft: above.filter(|_| mb_x > 0).map(|a| &a[mb_x - 1]),
+            topright: above.filter(|a| mb_x + 1 < a.len()).map(|a| &a[mb_x + 1]),
+        }
+    }
 }
 
 /// Motion data in `list` of the 4x4 block at `(x, y)` relative to the

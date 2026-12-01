@@ -34,7 +34,10 @@ pub(crate) struct Pic<'a> {
     /// padding the decoder never outputs.
     pub vis_w: usize,
     pub vis_h: usize,
-    /// Unfiltered reconstruction of the current picture.
+    /// Unfiltered reconstruction of the macroblock row being analysed
+    /// (16 luma lines), preceded — except in the first row of the
+    /// picture — by 16 lines of which the last holds the bottom line
+    /// of the row above. Macroblocks address it with [`At::ry`].
     pub rec_y: Vec<u8>,
     pub rec_u: Vec<u8>,
     pub rec_v: Vec<u8>,
@@ -99,6 +102,9 @@ struct InterResult {
 struct At<'a> {
     mb_x: usize,
     mb_y: usize,
+    /// Macroblock row inside the reconstruction strip: 1 when there
+    /// is a row above, else 0.
+    ry: usize,
     nb: Nb<'a>,
 }
 
@@ -316,17 +322,19 @@ impl Pic<'_> {
         mb.info.dc_cbf &= !1;
         mb.info.cbp_luma = 0;
         mb.luma = [[0; 16]; 16];
-        let origin = at.mb_y * 16 * w + at.mb_x * 16;
+        let origin = at.ry * 16 * w + at.mb_x * 16;
         let (vw, vh) = self.vis(at);
         for b8 in 0..4 {
             let (bx, by) = (b8 % 2, b8 / 2);
             let o = origin + by * 8 * w + bx * 8;
+            // The same block in the source picture.
+            let so = (at.mb_y * 16 + by * 8) * w + at.mb_x * 16 + bx * 8;
             let (bvw, bvh) = (
                 vw.saturating_sub(bx * 8).min(8),
                 vh.saturating_sub(by * 8).min(8),
             );
             let hidden = bvw == 0 || bvh == 0;
-            let e = Edge8::gather(&self.rec_y, w, self.w_mbs, at.mb_x, at.mb_y, bx, by);
+            let e = Edge8::gather(&self.rec_y, w, self.w_mbs, at.mb_x, at.ry, bx, by);
             let predicted = predicted_i4_mode(&at.nb, &mb.info, bx * 2, by * 2);
             let mut best = (u32::MAX, 2u8, [0u8; 64]);
             let mut pred = [0u8; 64];
@@ -340,7 +348,7 @@ impl Pic<'_> {
                     0
                 } else {
                     satd(
-                        &self.src_y[o..],
+                        &self.src_y[so..],
                         w,
                         &pred,
                         8,
@@ -359,7 +367,7 @@ impl Pic<'_> {
             }
             let mut sb = pred;
             for r in 0..bvh {
-                sb[r * 8..r * 8 + bvw].copy_from_slice(&self.src_y[o + r * w..][..bvw]);
+                sb[r * 8..r * 8 + bvw].copy_from_slice(&self.src_y[so + r * w..][..bvw]);
             }
             if !hidden {
                 extend_residual(&mut sb, &pred, 8, bvw, bvh);
@@ -477,8 +485,8 @@ impl Pic<'_> {
             return (0, [0; 64], [0; 64]);
         }
         let cw = self.cw();
-        let eu = EdgeN::<8>::gather(&self.rec_u, cw, at.mb_x, at.mb_y);
-        let ev = EdgeN::<8>::gather(&self.rec_v, cw, at.mb_x, at.mb_y);
+        let eu = EdgeN::<8>::gather(&self.rec_u, cw, at.mb_x, at.ry);
+        let ev = EdgeN::<8>::gather(&self.rec_v, cw, at.mb_x, at.ry);
         let mut best = (u32::MAX, 0u8, [0u8; 64], [0u8; 64]);
         for mode in 0..4u8 {
             if !eu.allows(mode) {
@@ -499,7 +507,7 @@ impl Pic<'_> {
 
     /// SATD-ranked Intra_16x16 modes, best first, with their cost.
     fn rank_i16(&self, at: &At<'_>) -> ([(u32, u8); 4], usize) {
-        let e = EdgeN::<16>::gather(&self.rec_y, self.w, at.mb_x, at.mb_y);
+        let e = EdgeN::<16>::gather(&self.rec_y, self.w, at.mb_x, at.ry);
         let src = self.src_luma(at);
         let mut ranked = [(u32::MAX, 0u8); 4];
         let mut n = 0;
@@ -519,7 +527,7 @@ impl Pic<'_> {
     /// Code the luma of an Intra_16x16 macroblock with `mode`.
     fn code_i16(&self, at: &At<'_>, q: &Quant, mb: &mut MbCode, mode: u8, rec: &mut [u8; 256]) {
         let rd = self.effort >= 1;
-        let e = EdgeN::<16>::gather(&self.rec_y, self.w, at.mb_x, at.mb_y);
+        let e = EdgeN::<16>::gather(&self.rec_y, self.w, at.mb_x, at.ry);
         let mut pred = [0u8; 256];
         e.predict(mode, &mut pred);
         let src = self.luma_tile(at, &pred);
@@ -587,18 +595,20 @@ impl Pic<'_> {
         mb.info.nz = [0; 16];
         mb.info.dc_cbf &= !1;
         mb.info.cbp_luma = 0;
-        let origin = at.mb_y * 16 * w + at.mb_x * 16;
+        let origin = at.ry * 16 * w + at.mb_x * 16;
         let (vw, vh) = self.vis(at);
         for blk in 0..16 {
             let (bx, by) = (BLK_X[blk], BLK_Y[blk]);
             let o = origin + by * 4 * w + bx * 4;
+            // The same block in the source picture.
+            let so = (at.mb_y * 16 + by * 4) * w + at.mb_x * 16 + bx * 4;
             // Visible columns / rows of the block.
             let (bvw, bvh) = (
                 vw.saturating_sub(bx * 4).min(4),
                 vh.saturating_sub(by * 4).min(4),
             );
             let hidden = bvw == 0 || bvh == 0;
-            let e = Edge4::gather(&self.rec_y, w, self.w_mbs, at.mb_x, at.mb_y, bx, by);
+            let e = Edge4::gather(&self.rec_y, w, self.w_mbs, at.mb_x, at.ry, bx, by);
             let predicted = predicted_i4_mode(&at.nb, &mb.info, bx, by);
             let mut best = (u32::MAX, 2u8, [0u8; 16]);
             let mut pred = [0u8; 16];
@@ -612,7 +622,7 @@ impl Pic<'_> {
                 let dist = if hidden {
                     0
                 } else {
-                    satd4(&self.src_y[o..], w, &pred)
+                    satd4(&self.src_y[so..], w, &pred)
                 };
                 let c = dist + (q.lambda_abs * mode_bits) as u32;
                 if c < best.0 {
@@ -623,7 +633,7 @@ impl Pic<'_> {
             mb.info.i4[by * 4 + bx] = mode;
             let mut sb = pred;
             for r in 0..bvh {
-                sb[r * 4..r * 4 + bvw].copy_from_slice(&self.src_y[o + r * w..][..bvw]);
+                sb[r * 4..r * 4 + bvw].copy_from_slice(&self.src_y[so + r * w..][..bvw]);
             }
             if !hidden {
                 extend_residual(&mut sb, &pred, 4, bvw, bvh);
@@ -699,12 +709,12 @@ impl Pic<'_> {
         self.finish(at, q, chain_qp, t);
     }
 
-    /// Analyse one macroblock, store its reconstruction in the
-    /// picture and return its code.
+    /// Analyse macroblock `(mb_x, mb_y)` with the neighbours `nb`,
+    /// store its reconstruction in the row strip and return its code.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn analyse(
         &mut self,
-        grid: &[MbInfo],
+        nb: Nb<'_>,
         mb_x: usize,
         mb_y: usize,
         q: &Quant,
@@ -715,7 +725,8 @@ impl Pic<'_> {
         let at = At {
             mb_x,
             mb_y,
-            nb: Nb::at(grid, self.w_mbs, mb_x, mb_y),
+            ry: usize::from(mb_y > 0),
+            nb,
         };
         let mut best = Trial::new(chain_qp);
         let mut inter_estimate = u32::MAX;
@@ -780,14 +791,14 @@ impl Pic<'_> {
     fn store(&mut self, at: &At<'_>, t: &Trial) {
         let w = self.w;
         let cw = self.cw();
-        let o = at.mb_y * 16 * w + at.mb_x * 16;
+        let o = at.ry * 16 * w + at.mb_x * 16;
         for r in 0..16 {
             self.rec_y[o + r * w..][..16].copy_from_slice(&t.y[r * 16..][..16]);
         }
         if self.mono {
             return;
         }
-        let o = at.mb_y * 8 * cw + at.mb_x * 8;
+        let o = at.ry * 8 * cw + at.mb_x * 8;
         for r in 0..8 {
             self.rec_u[o + r * cw..][..8].copy_from_slice(&t.u[r * 8..][..8]);
             self.rec_v[o + r * cw..][..8].copy_from_slice(&t.v[r * 8..][..8]);
