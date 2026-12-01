@@ -47,6 +47,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The older per-entropy-coder B paths remain behind the stateless
   `Encoder::encode_b*` entry points.
 
+- **High profile on the session path**: `transform_8x8=true` for
+  8-bit 4:2:0 / grey input (with the default `deblock`, `intra_4x4`,
+  `intra_8x8` and no `lossless`) is now coded by the session — per
+  macroblock the 4x4 or 8x8 luma transform for inter residuals and
+  Intra_8x8 next to Intra_4x4 / Intra_16x16, chosen by cost, both
+  entropy coders — and so gains B pictures, several reference
+  pictures and every rate mode (`SessionConfig::transform_8x8`).
+  These streams change; the other High-family routes do not.
+
 ### Fixed
 
 - **`frame_num` of non-reference B pictures** (session / registry

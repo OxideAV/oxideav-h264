@@ -53,6 +53,67 @@ fn yuv420_8bit_b_pictures_and_rate_control() {
     check(YUV420, 70, 46, &[("rc", "cbr"), ("bitrate", "400000")], 5);
 }
 
+/// Round 497 — every picture type, entropy coder, rate mode and tool
+/// of the 8-bit 4:2:0 session at sizes that are not whole macroblocks
+/// (B pictures, the quality-targeted mode, adaptive quantisation, the
+/// High-profile 8x8 transform): exact SPS cropping, visible-size
+/// output, and both decoders agreeing byte for byte.
+#[test]
+fn yuv420_8bit_sizes_every_picture_type_rate_mode_and_tool() {
+    let option_sets: &[&[(&str, &str)]] = &[
+        &[("qp", "22"), ("bframes", "2")],
+        &[("qp", "22"), ("bframes", "3"), ("cabac", "true")],
+        &[("rc", "crf"), ("crf", "12")],
+        &[
+            ("rc", "crf"),
+            ("crf", "12"),
+            ("cabac", "true"),
+            ("bframes", "1"),
+        ],
+        &[("qp", "22"), ("aq_strength", "2"), ("cabac", "true")],
+        &[("qp", "22"), ("transform_8x8", "true"), ("bframes", "2")],
+        &[
+            ("rc", "crf"),
+            ("crf", "12"),
+            ("transform_8x8", "true"),
+            ("cabac", "true"),
+            ("bframes", "2"),
+        ],
+        &[("rc", "vbr"), ("bitrate", "600000"), ("aq_strength", "1")],
+    ];
+    for &(w, h) in SIZES_420 {
+        for opts in option_sets {
+            check(YUV420, w, h, opts, 6);
+        }
+    }
+}
+
+/// The session path signals High (100) with the 8x8 transform and
+/// keeps its B pictures and rate modes there.
+#[test]
+fn transform_8x8_on_the_session_path_is_high_profile() {
+    let (sps, _) = check(
+        YUV420,
+        70,
+        38,
+        &[("qp", "24"), ("transform_8x8", "true"), ("bframes", "2")],
+        7,
+    );
+    assert_eq!(sps.profile_idc, 100);
+    let (sps, _) = check(
+        YUV420,
+        70,
+        38,
+        &[
+            ("rc", "crf"),
+            ("profile", "high"),
+            ("transform_8x8", "true"),
+        ],
+        4,
+    );
+    assert_eq!(sps.profile_idc, 100);
+}
+
 #[test]
 fn yuv420_high_profile_tools_and_10bit() {
     for &(w, h) in SIZES_420 {

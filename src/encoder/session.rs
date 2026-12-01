@@ -121,6 +121,11 @@ pub struct SessionConfig {
     /// Adaptive quantisation strength, see
     /// [`EncoderConfig::aq_strength`]. Default 0 (off).
     pub aq_strength: f32,
+    /// High profile (100) with the 8x8 transform: per macroblock the
+    /// 4x4 or the 8x8 luma transform for inter residuals, and
+    /// Intra_8x8 next to Intra_4x4 / Intra_16x16, each chosen by cost.
+    /// Default `false`.
+    pub transform_8x8: bool,
     /// Quantiser offset of B pictures relative to the P pictures
     /// (constant-QP and quality-targeted sessions, 8-bit 4:2:0 /
     /// 4:0:0): nothing is predicted from a B picture, so its
@@ -129,6 +134,13 @@ pub struct SessionConfig {
 }
 
 impl SessionConfig {
+    /// Set [`SessionConfig::transform_8x8`].
+    #[must_use]
+    pub fn with_transform_8x8(mut self, v: bool) -> Self {
+        self.transform_8x8 = v;
+        self
+    }
+
     /// Set [`SessionConfig::b_qp_offset`].
     #[must_use]
     pub fn with_b_qp_offset(mut self, v: i32) -> Self {
@@ -187,6 +199,7 @@ impl SessionConfig {
             i_qp_offset: None,
             aq_strength: 0.0,
             b_qp_offset: 2,
+            transform_8x8: false,
         }
     }
 
@@ -215,6 +228,7 @@ impl SessionConfig {
             i_qp_offset: None,
             aq_strength: 0.0,
             b_qp_offset: 2,
+            transform_8x8: false,
         }
     }
 }
@@ -526,6 +540,11 @@ impl EncoderSession {
         if cfg.monochrome {
             // §A.2.4 — High is the lowest profile with a 4:0:0 format.
             ecfg.chroma_format_idc = 0;
+            ecfg.profile_idc = 100;
+        }
+        if cfg.transform_8x8 {
+            // §A.2.4 — the 8x8 transform is a High-profile tool.
+            ecfg.transform_8x8 = true;
             ecfg.profile_idc = 100;
         }
         ecfg.effort = cfg.effort;

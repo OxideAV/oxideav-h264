@@ -13,6 +13,7 @@ use crate::encoder::cabac_syntax::{
     encode_mb_qp_delta, encode_mb_skip_flag, encode_mb_type_b, encode_mb_type_i, encode_mb_type_p,
     encode_mvd_lx, encode_prev_intra_pred_mode_flag, encode_ref_idx_lx, encode_rem_intra_pred_mode,
     encode_residual_block_cabac, encode_sub_mb_type_b, encode_sub_mb_type_p,
+    encode_transform_size_8x8_flag,
 };
 
 /// Arithmetic coder state of one slice.
@@ -47,7 +48,8 @@ fn neighbour_ctx(nb: &Nb<'_>) -> NeighbourCtx {
         n.available_left = true;
         n.mb_skip_flag_left = m.class == Class::Skip;
         n.left_is_p_or_b_skip = m.class == Class::Skip;
-        n.left_is_i_nxn = m.class == Class::I4;
+        n.left_is_i_nxn = matches!(m.class, Class::I4 | Class::I8);
+        n.left_transform_8x8 = m.t8;
         n.left_is_b_skip_or_direct = matches!(m.class, Class::Skip | Class::Direct);
         n.left_inter = !m.is_intra();
         n.left_intra_chroma_pred_mode_nonzero = m.is_intra() && m.chroma_mode != 0;
@@ -58,7 +60,8 @@ fn neighbour_ctx(nb: &Nb<'_>) -> NeighbourCtx {
         n.available_above = true;
         n.mb_skip_flag_above = m.class == Class::Skip;
         n.above_is_p_or_b_skip = m.class == Class::Skip;
-        n.above_is_i_nxn = m.class == Class::I4;
+        n.above_is_i_nxn = matches!(m.class, Class::I4 | Class::I8);
+        n.above_transform_8x8 = m.t8;
         n.above_is_b_skip_or_direct = matches!(m.class, Class::Skip | Class::Direct);
         n.above_inter = !m.is_intra();
         n.above_intra_chroma_pred_mode_nonzero = m.is_intra() && m.chroma_mode != 0;
@@ -81,7 +84,12 @@ fn cbf_of(n: Option<&MbInfo>, cur_intra: bool, f: impl Fn(&MbInfo) -> bool) -> O
 
 /// Write one macroblock, `end_of_slice_flag` included.
 pub(crate) fn write_mb(st: &mut CabacSlice, mb: &MbCode, nb: &Nb<'_>, sx: Syntax, last: bool) {
-    let Syntax { kind, nrefs, mono } = sx;
+    let Syntax {
+        kind,
+        nrefs,
+        mono,
+        t8,
+    } = sx;
     let is_p = kind == Kind::P;
     let info = &mb.info;
     let n = neighbour_ctx(nb);
@@ -182,8 +190,31 @@ pub(crate) fn write_mb(st: &mut CabacSlice, mb: &MbCode, nb: &Nb<'_>, sx: Syntax
                 write_mvd(enc, ctxs, 0, bx, by);
             }
         }
+        Class::I8 => {
+            write_intra_type(enc, ctxs, 0);
+            encode_transform_size_8x8_flag(enc, ctxs, &n, true);
+            for b8 in 0..4 {
+                let (bx, by) = ((b8 % 2) * 2, (b8 / 2) * 2);
+                let pred = predicted_i4_mode(nb, info, bx, by);
+                let mode = info.i4[by * 4 + bx];
+                encode_prev_intra_pred_mode_flag(enc, ctxs, mode == pred);
+                if mode != pred {
+                    encode_rem_intra_pred_mode(
+                        enc,
+                        ctxs,
+                        u32::from(if mode < pred { mode } else { mode - 1 }),
+                    );
+                }
+            }
+            if !mono {
+                encode_intra_chroma_pred_mode(enc, ctxs, &n, u32::from(info.chroma_mode));
+            }
+        }
         Class::I4 => {
             write_intra_type(enc, ctxs, 0);
+            if t8 {
+                encode_transform_size_8x8_flag(enc, ctxs, &n, false);
+            }
             for blk in 0..16 {
                 let (bx, by) = (BLK_X[blk], BLK_Y[blk]);
                 let pred = predicted_i4_mode(nb, info, bx, by);
@@ -219,6 +250,10 @@ pub(crate) fn write_mb(st: &mut CabacSlice, mb: &MbCode, nb: &Nb<'_>, sx: Syntax
             info.cbp_chroma,
         );
     }
+    // §7.3.5 — transform_size_8x8_flag of an inter macroblock.
+    if t8 && !cur_intra && info.cbp_luma != 0 {
+        encode_transform_size_8x8_flag(enc, ctxs, &n, info.t8);
+    }
     if !info.has_qp_delta() {
         st.prev_qp_delta_nonzero = false;
         encode_end_of_slice_flag(enc, last);
@@ -253,20 +288,44 @@ pub(crate) fn write_mb(st: &mut CabacSlice, mb: &MbCode, nb: &Nb<'_>, sx: Syntax
     } else {
         (BlockType::Luma4x4, 16)
     };
+    if info.t8 {
+        // residual_block_cabac of the 64 levels of each coded 8x8
+        // block (ctxBlockCat 5; no coded_block_flag outside 4:4:4).
+        for b8 in 0..4 {
+            if info.cbp_luma & (1 << b8) == 0 {
+                continue;
+            }
+            let mut scan = [0i32; 64];
+            for (k, v) in scan.iter_mut().enumerate() {
+                *v = mb.luma[b8 * 4 + k % 4][k / 4];
+            }
+            encode_residual_block_cabac(
+                enc,
+                ctxs,
+                BlockType::Luma8x8,
+                &scan,
+                64,
+                None,
+                None,
+                true,
+                1,
+            );
+        }
+    }
     for blk in 0..16 {
-        if info.cbp_luma & (1 << (blk / 4)) == 0 {
+        if info.t8 || info.cbp_luma & (1 << (blk / 4)) == 0 {
             continue;
         }
         let (bx, by) = (BLK_X[blk], BLK_Y[blk]);
         let left = if bx > 0 {
             Some(info.nz[by * 4 + bx - 1] != 0)
         } else {
-            cbf_of(nb.left, cur_intra, |m| m.nz[by * 4 + 3] != 0)
+            cbf_of(nb.left, cur_intra, |m| m.luma_cbf(3, by))
         };
         let above = if by > 0 {
             Some(info.nz[(by - 1) * 4 + bx] != 0)
         } else {
-            cbf_of(nb.top, cur_intra, |m| m.nz[12 + bx] != 0)
+            cbf_of(nb.top, cur_intra, |m| m.luma_cbf(bx, 3))
         };
         encode_residual_block_cabac(
             enc,

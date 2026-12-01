@@ -64,7 +64,6 @@ impl Encoder {
         c.chroma_format_idc <= 1
             && c.colour_plane_id.is_none()
             && matches!(c.scaling_matrix, ScalingMatrixMode::Flat)
-            && !c.transform_8x8
             && !c.explicit_weighted_pred
             && c.table_8_10_cy_offset == 0
             && c.bit_depth_chroma_minus8 == 0
@@ -130,6 +129,7 @@ impl Encoder {
             kind,
             nrefs: refs.len(),
             mono,
+            t8: self.cfg.transform_8x8,
         };
         let chroma_len = if mono { 0 } else { w * h / 4 };
         let mut pic = Pic {
@@ -152,6 +152,7 @@ impl Encoder {
             prev_src_y,
             temporal,
             effort,
+            t8: self.cfg.transform_8x8,
             mv_limit: self.uni_mv_limit(),
             mono,
         };
@@ -338,6 +339,7 @@ impl Encoder {
         );
         stream.extend_from_slice(&build_nal_unit(3, NalUnitType::SliceIdr, &c.rbsp));
         let i4x4 = c.grid.iter().filter(|m| m.class == Class::I4).count() as u32;
+        let t8 = c.grid.iter().filter(|m| m.t8).count() as u32;
         EncodedIdr::new(
             stream,
             c.rec_y,
@@ -346,7 +348,7 @@ impl Encoder {
             self.cfg.width,
             self.cfg.height,
             partition_mvs(&c.grid),
-            0,
+            t8,
             i4x4,
         )
     }
@@ -433,7 +435,7 @@ impl Encoder {
             frame_num,
             pic_order_cnt_lsb,
             partition_mvs(&c.grid),
-            0,
+            c.grid.iter().filter(|m| m.t8).count() as u32,
             None,
         );
         out.skipped_mb_count = c.grid.iter().filter(|m| m.class == Class::Skip).count() as u32;
@@ -542,7 +544,7 @@ impl Encoder {
             frame_num,
             pic_order_cnt_lsb,
             partition_mvs(&c.grid),
-            0,
+            c.grid.iter().filter(|m| m.t8).count() as u32,
         )
     }
 }
@@ -590,11 +592,19 @@ fn deblock_info(m: &MbInfo, ref_ids: &[Vec<i32>; 2]) -> MbDeblockInfo {
         is_intra: m.is_intra(),
         qp_y: i32::from(m.qp),
         is_intra_4x4: m.class == Class::I4,
+        transform_size_8x8_flag: m.t8,
         ..Default::default()
     };
     for blk in 0..16 {
         let r = BLK_Y[blk] * 4 + BLK_X[blk];
-        if m.nz[r] != 0 {
+        // §8.7.2.1 — with the 8x8 transform the coefficients of a
+        // sample's block are those of its 8x8 block.
+        let coded = if m.t8 {
+            (blk / 4 * 4..blk / 4 * 4 + 4).any(|b| m.nz[BLK_Y[b] * 4 + BLK_X[b]] != 0)
+        } else {
+            m.nz[r] != 0
+        };
+        if coded {
             d.luma_nonzero_4x4 |= 1 << blk;
         }
         d.mv_l0[blk] = m.mv[0][r];

@@ -656,9 +656,18 @@ impl H264CodecEncoder {
         let coded_cf = layout.coded_chroma_format_idc();
         let bd = layout.bit_depth;
         let high_tools = opts.lossless || opts.transform_8x8 || !opts.deblock;
+        // The session codes High profile with the 8x8 transform too
+        // (and then with B pictures and every rate mode); the tools it
+        // does not have stay on the High-family encoder.
+        let session_high = is_8bit_420
+            && opts.transform_8x8
+            && !opts.lossless
+            && opts.deblock
+            && opts.intra_4x4
+            && opts.intra_8x8;
         let route = match opts.profile.as_str() {
             "" | "auto" => {
-                if is_8bit_420 && !high_tools {
+                if is_8bit_420 && (!high_tools || session_high) {
                     Route::Session
                 } else {
                     Route::Deep(min_profile_idc(coded_cf, bd, bd, opts.lossless))
@@ -687,6 +696,7 @@ impl H264CodecEncoder {
                 }
                 Route::Session
             }
+            "high" if session_high => Route::Session,
             "high" => Route::Deep(100),
             "high10" => Route::Deep(110),
             "high422" => Route::Deep(122),
@@ -786,6 +796,7 @@ impl H264CodecEncoder {
                     refs: opts.refs.clamp(1, 16),
                     i_qp_offset,
                     b_qp_offset: opts.b_qp_offset,
+                    transform_8x8: opts.transform_8x8,
                     aq_strength: match opts.aq_strength {
                         s if s >= 0.0 => s,
                         _ if crf => 1.0,

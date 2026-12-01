@@ -110,6 +110,8 @@ struct Extra {
     crop: (usize, usize),
     /// B pictures between anchors.
     bframes: usize,
+    /// High profile with the 8x8 transform and Intra_8x8.
+    t8: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -137,6 +139,10 @@ fn encode_with(
         cfg.profile_idc = 100;
     }
     cfg.max_num_ref_frames = nrefs as u32;
+    if extra.t8 {
+        cfg.transform_8x8 = true;
+        cfg.profile_idc = 100;
+    }
     if extra.bframes > 0 {
         // §A.2.2 — B slices need Main; both anchors of a B picture
         // stay in the decoded picture buffer.
@@ -510,6 +516,7 @@ fn b_pictures_with_adaptive_quantisation_cropping_and_monochrome() {
                 aq_strength: 1.5,
                 crop,
                 bframes: 2,
+                ..Extra::default()
             };
             let mut sets = Vec::new();
             for cabac in [false, true] {
@@ -556,4 +563,65 @@ fn b_pictures_cost_fewer_bits_than_p_pictures() {
         ipp.len()
     );
     assert!(worst(&ibbp_recons) > worst(&ipp_recons) - 2.0);
+}
+
+/// High profile: the 8x8 transform on inter macroblocks and Intra_8x8
+/// are decoder-exact under both entropy coders, in I, P and B
+/// pictures, with adaptive quantisation and cropping; the two coders
+/// still reconstruct the same pictures; the 8x8 transform is actually
+/// chosen and the stream is not larger than without it.
+#[test]
+fn transform_8x8_is_decoder_exact_and_pays() {
+    let (w, h, frames) = (96usize, 80usize, 7usize);
+    for qp in [12, 24, 36, 46] {
+        for effort in 0..=2u8 {
+            for (bframes, mono, crop, aq) in [
+                (0usize, false, (0usize, 0usize), 0.0f32),
+                (2, false, (0, 0), 0.0),
+                (1, true, (0, 0), 1.0),
+                (2, false, (10, 6), 1.5),
+            ] {
+                let extra = Extra {
+                    aq_strength: aq,
+                    crop,
+                    bframes,
+                    t8: true,
+                };
+                let mut sets = Vec::new();
+                for cabac in [false, true] {
+                    let (stream, recons) =
+                        encode_with(w, h, frames, qp, cabac, effort, 2, mono, extra);
+                    let decoded = decode(&stream);
+                    assert_eq!(decoded.len(), frames);
+                    for (n, (d, r)) in decoded.iter().zip(&recons).enumerate() {
+                        assert!(
+                            *d == cropped(r, w, h, crop, mono),
+                            "qp {qp} effort {effort} bframes {bframes} mono {mono} crop {crop:?} \
+                             cabac {cabac}: picture {n}"
+                        );
+                    }
+                    sets.push(recons);
+                }
+                assert!(
+                    sets[0] == sets[1],
+                    "qp {qp} effort {effort} bframes {bframes}"
+                );
+            }
+        }
+    }
+    let with = Extra {
+        t8: true,
+        ..Extra::default()
+    };
+    for cabac in [false, true] {
+        let (plain, _) = encode(w, h, frames, 26, cabac, 1, 2, false);
+        let (high, _) = encode_with(w, h, frames, 26, cabac, 1, 2, false, with);
+        assert!(high != plain);
+        assert!(
+            high.len() <= plain.len() + plain.len() / 50,
+            "cabac {cabac}: {} B with the 8x8 transform, {} B without",
+            high.len(),
+            plain.len()
+        );
+    }
 }

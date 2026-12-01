@@ -1013,7 +1013,7 @@ const NORM_ADJUST_8X8_V: [[i32; 6]; 6] = [
 /// §8.5.9 — equivalence-class selector for 8x8 positions (0..=5),
 /// identical to the decoder's `norm_adjust_8x8` class dispatch.
 #[inline]
-fn norm_adjust_8x8_class(i: usize, j: usize) -> usize {
+pub(crate) fn norm_adjust_8x8_class(i: usize, j: usize) -> usize {
     let im4 = i & 3;
     let jm4 = j & 3;
     let im2 = i & 1;
@@ -1054,7 +1054,7 @@ fn norm_adjust_8x8_class(i: usize, j: usize) -> usize {
 /// entry — reconstructs the row-2 / row-6 basis functions at 39 % of
 /// their amplitude (class 2) and the odd-row ones at 127 %.
 #[inline]
-fn forward_mf_8x8(m: usize, class: usize) -> i64 {
+pub(crate) fn forward_mf_8x8(m: usize, class: usize) -> i64 {
     /// `64 / (p_i · p_j)` per position class as `(numerator, denominator)`.
     const CLASS_NORM: [(i64, i64); 6] = [
         (1, 1),

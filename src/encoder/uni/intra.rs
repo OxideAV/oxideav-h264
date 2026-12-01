@@ -1,5 +1,9 @@
-//! Intra sample prediction (§8.3.1.2, §8.3.3, §8.3.4) from the
-//! unfiltered reconstruction of the current picture.
+//! Intra sample prediction (§8.3.1.2, §8.3.2.2, §8.3.3, §8.3.4) from
+//! the unfiltered reconstruction of the current picture.
+
+use crate::intra_pred::{
+    Intra8x8Mode, Neighbour4x4Availability, Samples8x8, filter_samples_8x8, predict_8x8,
+};
 
 /// Neighbouring samples of a 4x4 luma block.
 pub(crate) struct Edge4 {
@@ -374,6 +378,100 @@ impl EdgeN<8> {
             1 => self.fill_h(out),
             2 => self.fill_v(out),
             _ => self.fill_plane(out, 34),
+        }
+    }
+}
+
+/// Reference samples of one Intra_8x8 block (§8.3.2.2), filtered
+/// (§8.3.2.2.1).
+pub(crate) struct Edge8 {
+    filtered: Samples8x8,
+}
+
+impl Edge8 {
+    /// Gather the neighbours of the 8x8 block `(bx, by)` (in 8x8
+    /// units) of macroblock `(mb_x, mb_y)` from the reconstruction so
+    /// far. Single slice: a neighbour is available when it exists and
+    /// precedes the block in decoding order.
+    pub(crate) fn gather(
+        recon: &[u8],
+        stride: usize,
+        w_mbs: usize,
+        mb_x: usize,
+        mb_y: usize,
+        bx: usize,
+        by: usize,
+    ) -> Self {
+        let (x, y) = (mb_x * 16 + bx * 8, mb_y * 16 + by * 8);
+        let left = x > 0;
+        let top = y > 0;
+        let availability = Neighbour4x4Availability {
+            top_left: left && top,
+            top,
+            // Above-right: the macroblock above (block 0), the one
+            // above-right (block 1), block 1 of this macroblock
+            // (block 2); block 3's lies in a later macroblock.
+            top_right: match (bx, by) {
+                (0, 0) => top,
+                (1, 0) => top && mb_x + 1 < w_mbs,
+                (0, 1) => true,
+                _ => false,
+            },
+            left,
+        };
+        let mut raw = Samples8x8 {
+            top_left: 0,
+            top: [0; 8],
+            top_right: [0; 8],
+            left: [0; 8],
+            availability,
+        };
+        if availability.top {
+            let row = &recon[(y - 1) * stride..];
+            for k in 0..8 {
+                raw.top[k] = i32::from(row[x + k]);
+            }
+            if availability.top_right {
+                for k in 0..8 {
+                    raw.top_right[k] = i32::from(row[x + 8 + k]);
+                }
+            }
+            if availability.top_left {
+                raw.top_left = i32::from(row[x - 1]);
+            }
+        }
+        if availability.left {
+            for k in 0..8 {
+                raw.left[k] = i32::from(recon[(y + k) * stride + x - 1]);
+            }
+        }
+        Self {
+            filtered: filter_samples_8x8(&raw, 8),
+        }
+    }
+
+    /// Whether Intra8x8PredMode `mode` may be used (§8.3.2.2: the
+    /// samples a mode reads must be available).
+    pub(crate) fn allows(&self, mode: u8) -> bool {
+        let a = &self.filtered.availability;
+        match mode {
+            0 | 3 | 7 => a.top,
+            1 | 8 => a.left,
+            2 => true,
+            _ => a.top && a.left && a.top_left,
+        }
+    }
+
+    pub(crate) fn predict(&self, mode: u8, out: &mut [u8; 64]) {
+        let mut p = [0i32; 64];
+        predict_8x8(
+            Intra8x8Mode::from_index(mode).expect("mode 0..=8"),
+            &self.filtered,
+            8,
+            &mut p,
+        );
+        for (o, v) in out.iter_mut().zip(p) {
+            *o = v as u8;
         }
     }
 }

@@ -9,10 +9,10 @@
 
 use super::bits::{Counter, ue_len};
 use super::cavlc::write_mb;
-use super::intra::{Edge4, EdgeN};
+use super::intra::{Edge4, Edge8, EdgeN};
 use super::resid::{
-    Quant, add4, chroma_dc_inverse, fdct4_diff, hadamard4, idct4, idct4_dc, luma_dc_inverse, satd,
-    satd4, ssd, unscan,
+    Quant, add4, add8, chroma_dc_inverse, fdct4_diff, fdct8_diff, hadamard4, idct4, idct4_dc,
+    idct8, luma_dc_inverse, satd, satd4, ssd, unscan,
 };
 use super::search::{Found, RefPic, Search, SubPel, mvd_bits, predict_chroma, predict_luma};
 use super::{
@@ -57,6 +57,9 @@ pub(crate) struct Pic<'a> {
     pub temporal: &'a [Mv],
     /// 0: fastest, 1: default, 2: thorough.
     pub effort: u8,
+    /// PPS `transform_8x8_mode_flag`: the 8x8 transform and Intra_8x8
+    /// are candidates.
+    pub t8: bool,
     pub mv_limit: (i32, i32),
     /// 4:0:0: there are no chroma planes.
     pub mono: bool,
@@ -181,6 +184,7 @@ impl Pic<'_> {
     ) {
         let src = self.luma_tile(at, pred);
         let rd = self.effort >= 1;
+        mb.info.t8 = false;
         mb.info.cbp_luma = 0;
         mb.info.nz = [0; 16];
         for b8 in 0..4 {
@@ -220,6 +224,159 @@ impl Pic<'_> {
                 let o = by * 64 + bx * 4;
                 add4(&pred[o..], 16, &res, &mut rec[o..], 16);
             }
+        }
+    }
+
+    /// [`Self::code_inter_luma`] with the 8x8 transform.
+    fn code_inter_luma8(
+        &self,
+        at: &At<'_>,
+        q: &Quant,
+        mb: &mut MbCode,
+        pred: &[u8; 256],
+        rec: &mut [u8; 256],
+    ) {
+        let src = self.luma_tile(at, pred);
+        let rd = self.effort >= 1;
+        mb.info.cbp_luma = 0;
+        mb.info.nz = [0; 16];
+        mb.luma = [[0; 16]; 16];
+        *rec = *pred;
+        for b8 in 0..4 {
+            let o = (b8 / 2) * 128 + (b8 % 2) * 8;
+            let w = fdct8_diff(&src[o..], 16, &pred[o..], 16);
+            let mut bq = q.start8(&w, false);
+            if self.code_block8(at, q, mb, b8, &mut bq, rd, true) {
+                let res = idct8(&bq.levels, q.qp);
+                add8(&pred[o..], 16, &res, &mut rec[o..], 16);
+            }
+        }
+        // §7.3.5 — without luma residual the flag is not coded and
+        // inferred 0.
+        mb.info.t8 = mb.info.cbp_luma != 0;
+    }
+
+    /// Finish the quantisation of the 8x8 luma block `b8` and enter
+    /// it into `mb`. Returns whether the block is coded; with
+    /// `may_drop`, a block whose levels do not pay for themselves is
+    /// left out of coded_block_pattern.
+    #[allow(clippy::too_many_arguments)]
+    fn code_block8(
+        &self,
+        at: &At<'_>,
+        q: &Quant,
+        mb: &mut MbCode,
+        b8: usize,
+        bq: &mut super::resid::Block8Quant,
+        rd: bool,
+        may_drop: bool,
+    ) -> bool {
+        // §9.2.1.1 contexts of the four 4x4 blocks, from the counts
+        // of the starting quantiser for the blocks inside this 8x8.
+        let mut nc = [0i32; 4];
+        for i in 0..4 {
+            let (bx, by) = (BLK_X[b8 * 4 + i], BLK_Y[b8 * 4 + i]);
+            mb.info.nz[by * 4 + bx] = bq.nz[i];
+        }
+        for (i, n) in nc.iter_mut().enumerate() {
+            *n = nc_luma(&at.nb, &mb.info, BLK_X[b8 * 4 + i], BLK_Y[b8 * 4 + i]);
+        }
+        q.finish8(bq, nc, rd);
+        let mut any = bq.nz.iter().any(|&n| n != 0);
+        if any && may_drop && rd && q.cost(bq.err_zero, 0) <= q.cost(bq.err, bq.bits) {
+            any = false;
+        }
+        for i in 0..4 {
+            let (bx, by) = (BLK_X[b8 * 4 + i], BLK_Y[b8 * 4 + i]);
+            if any {
+                mb.luma[b8 * 4 + i] = bq.levels[i];
+                mb.info.nz[by * 4 + bx] = bq.nz[i];
+            } else {
+                mb.luma[b8 * 4 + i] = [0; 16];
+                mb.info.nz[by * 4 + bx] = 0;
+            }
+        }
+        if any {
+            mb.info.cbp_luma |= 1 << b8;
+        }
+        any
+    }
+
+    /// Code the luma of an Intra_8x8 macroblock; like
+    /// [`Self::code_i4`] the reconstruction is written into the
+    /// picture as it goes.
+    fn code_i8(&mut self, at: &At<'_>, q: &Quant, mb: &mut MbCode, rec: &mut [u8; 256]) {
+        let rd = self.effort >= 1;
+        let w = self.w;
+        mb.info.class = Class::I8;
+        mb.info.t8 = true;
+        mb.info.i4 = [2; 16];
+        mb.info.clear_motion();
+        mb.info.nz = [0; 16];
+        mb.info.dc_cbf &= !1;
+        mb.info.cbp_luma = 0;
+        mb.luma = [[0; 16]; 16];
+        let origin = at.mb_y * 16 * w + at.mb_x * 16;
+        let (vw, vh) = self.vis(at);
+        for b8 in 0..4 {
+            let (bx, by) = (b8 % 2, b8 / 2);
+            let o = origin + by * 8 * w + bx * 8;
+            let (bvw, bvh) = (
+                vw.saturating_sub(bx * 8).min(8),
+                vh.saturating_sub(by * 8).min(8),
+            );
+            let hidden = bvw == 0 || bvh == 0;
+            let e = Edge8::gather(&self.rec_y, w, self.w_mbs, at.mb_x, at.mb_y, bx, by);
+            let predicted = predicted_i4_mode(&at.nb, &mb.info, bx * 2, by * 2);
+            let mut best = (u32::MAX, 2u8, [0u8; 64]);
+            let mut pred = [0u8; 64];
+            for mode in 0..9u8 {
+                if !e.allows(mode) {
+                    continue;
+                }
+                e.predict(mode, &mut pred);
+                let mode_bits = if mode == predicted { 1.0 } else { 4.0 };
+                let dist = if hidden {
+                    0
+                } else {
+                    satd(
+                        &self.src_y[o..],
+                        w,
+                        &pred,
+                        8,
+                        bvw.next_multiple_of(4),
+                        bvh.next_multiple_of(4),
+                    )
+                };
+                let c = dist + (q.lambda_abs * mode_bits) as u32;
+                if c < best.0 {
+                    best = (c, mode, pred);
+                }
+            }
+            let (_, mode, pred) = best;
+            for k in 0..4 {
+                mb.info.i4[(by * 2 + k / 2) * 4 + bx * 2 + k % 2] = mode;
+            }
+            let mut sb = pred;
+            for r in 0..bvh {
+                sb[r * 8..r * 8 + bvw].copy_from_slice(&self.src_y[o + r * w..][..bvw]);
+            }
+            if !hidden {
+                extend_residual(&mut sb, &pred, 8, bvw, bvh);
+            }
+            let coef = fdct8_diff(&sb, 8, &pred, 8);
+            let mut bq = q.start8(&coef, true);
+            if self.code_block8(at, q, mb, b8, &mut bq, rd, false) {
+                let res = idct8(&bq.levels, q.qp);
+                add8(&pred, 8, &res, &mut self.rec_y[o..], w);
+            } else {
+                for r in 0..8 {
+                    self.rec_y[o + r * w..][..8].copy_from_slice(&pred[r * 8..][..8]);
+                }
+            }
+        }
+        for r in 0..16 {
+            rec[r * 16..][..16].copy_from_slice(&self.rec_y[origin + r * w..][..16]);
         }
     }
 
@@ -367,6 +524,7 @@ impl Pic<'_> {
         e.predict(mode, &mut pred);
         let src = self.luma_tile(at, &pred);
         mb.info.class = Class::I16;
+        mb.info.t8 = false;
         mb.info.i16_mode = mode;
         mb.info.i4 = [2; 16];
         mb.info.clear_motion();
@@ -423,6 +581,7 @@ impl Pic<'_> {
         let rd = self.effort >= 1;
         let w = self.w;
         mb.info.class = Class::I4;
+        mb.info.t8 = false;
         mb.info.i4 = [2; 16];
         mb.info.clear_motion();
         mb.info.nz = [0; 16];
@@ -506,6 +665,7 @@ impl Pic<'_> {
             kind: self.kind,
             nrefs: self.refs.len(),
             mono: self.mono,
+            t8: self.t8,
         };
         write_mb(&mut c, &t.mb, &at.nb, sx);
         let d = self.mb_ssd(at, &t.y, &t.u, &t.v);
@@ -600,6 +760,16 @@ impl Pic<'_> {
             self.finish_intra(&at, q, qc, chain_qp, &chroma, &mut t);
             if t.j < best.j {
                 best = t;
+            }
+            if self.t8 {
+                let mut t = Trial::new(chain_qp);
+                let mut y = [0u8; 256];
+                self.code_i8(&at, q, &mut t.mb, &mut y);
+                t.y = y;
+                self.finish_intra(&at, q, qc, chain_qp, &chroma, &mut t);
+                if t.j < best.j {
+                    best = t;
+                }
             }
         }
         self.store(&at, &best);
@@ -724,6 +894,23 @@ impl Pic<'_> {
         t.u = ru;
         t.v = rv;
         self.finish(at, q, chain_qp, t);
+        // The same macroblock with the 8x8 luma transform (the chroma
+        // is the same).
+        if self.t8 {
+            let mut t8 = Trial::new(chain_qp);
+            t8.mb = t.mb.clone();
+            t8.u = t.u;
+            t8.v = t.v;
+            let mut y = [0u8; 256];
+            self.code_inter_luma8(at, q, &mut t8.mb, &py, &mut y);
+            if t8.mb.info.t8 {
+                t8.y = y;
+                self.finish(at, q, chain_qp, &mut t8);
+                if t8.j < t.j {
+                    *t = t8;
+                }
+            }
+        }
         // The same motion with no residual at all: the block-level
         // decisions above each kept what paid for itself, but dropping
         // everything also drops coded_block_pattern's long codes and
@@ -731,6 +918,7 @@ impl Pic<'_> {
         if self.effort >= 1 && (t.mb.info.cbp_luma != 0 || t.mb.info.cbp_chroma != 0) {
             let mut z = Trial::new(chain_qp);
             z.mb.info = t.mb.info;
+            z.mb.info.t8 = false;
             z.mb.info.cbp_luma = 0;
             z.mb.info.cbp_chroma = 0;
             z.mb.info.nz = [0; 16];

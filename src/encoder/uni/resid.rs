@@ -3,10 +3,14 @@
 
 use super::ZIGZAG;
 use super::bits::residual_len;
+use crate::encoder::transform::{
+    ZIGZAG_8X8_FWD, forward_core_8x8, forward_mf_8x8, norm_adjust_8x8_class,
+};
 use crate::transform::{
     inverse_hadamard_chroma_dc_420, inverse_hadamard_luma_dc_16x16, inverse_transform_4x4,
-    inverse_transform_4x4_dc_preserved,
+    inverse_transform_4x4_dc_preserved, inverse_transform_8x8,
 };
+use std::sync::OnceLock;
 
 /// Flat_4x4_16 (§7.4.2.1.1.1 fall-back rule set A/B without lists).
 const FLAT: [i32; 16] = [16; 16];
@@ -465,6 +469,157 @@ pub(crate) fn add4(
     }
 }
 
+/// Flat_8x8_16.
+const FLAT8: [i32; 64] = [16; 64];
+
+/// Forward quantiser multipliers of the 8x8 transform per `qP % 6`
+/// and raster position (the reciprocal of the §8.5.9
+/// `normAdjust8x8` scaling, see `encoder::transform`).
+fn mf8() -> &'static [[i32; 64]; 6] {
+    static TABLE: OnceLock<[[i32; 64]; 6]> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut t = [[0i32; 64]; 6];
+        for (m, row) in t.iter_mut().enumerate() {
+            for (k, v) in row.iter_mut().enumerate() {
+                *v = forward_mf_8x8(m, norm_adjust_8x8_class(k / 8, k % 8)) as i32;
+            }
+        }
+        t
+    })
+}
+
+/// Residual `src − pred` of an 8x8 block, transformed (§8.5.13
+/// forward counterpart).
+#[inline]
+pub(crate) fn fdct8_diff(
+    src: &[u8],
+    src_stride: usize,
+    pred: &[u8],
+    pred_stride: usize,
+) -> [i32; 64] {
+    let mut d = [0i32; 64];
+    for r in 0..8 {
+        let s = &src[r * src_stride..][..8];
+        let p = &pred[r * pred_stride..][..8];
+        for c in 0..8 {
+            d[r * 8 + c] = i32::from(s[c]) - i32::from(p[c]);
+        }
+    }
+    forward_core_8x8(&d)
+}
+
+/// One quantised 8x8 block, as the four 4x4 blocks CAVLC codes it in
+/// (§7.3.5.3.2: block `i` holds scan positions `4·k + i`).
+pub(crate) struct Block8Quant {
+    pub levels: [[i32; 16]; 4],
+    /// Non-zero levels per 4x4 block.
+    pub nz: [u8; 4],
+    /// Level-domain squared error with every coefficient zero.
+    pub err_zero: i64,
+    /// Level-domain squared error of `levels`.
+    pub err: i64,
+    /// §9.2 length of the four blocks (set by [`Quant::finish8`]).
+    pub bits: u32,
+    /// Scaled magnitudes per scan position (units of step / 256).
+    mag: [i64; 64],
+}
+
+impl Quant {
+    /// Dead-zone quantisation of the 8x8 coefficients `w` (raster).
+    pub(crate) fn start8(&self, w: &[i32; 64], intra: bool) -> Block8Quant {
+        let mf = &mf8()[(self.qp % 6) as usize];
+        let qb = 22 + (self.qp / 6) as u32;
+        let f: i64 = ((1i64 << qb) * if intra { ROUND_INTRA } else { ROUND_INTER }) >> 8;
+        let mut out = Block8Quant {
+            levels: [[0; 16]; 4],
+            nz: [0; 4],
+            err_zero: 0,
+            err: 0,
+            bits: 0,
+            mag: [0; 64],
+        };
+        for k in 0..64 {
+            let r = ZIGZAG_8X8_FWD[k];
+            let a = i64::from(w[r].unsigned_abs()) * i64::from(mf[r]);
+            let m = a >> (qb - 8);
+            out.mag[k] = m;
+            out.err_zero += m * m;
+            let level = ((a + f) >> qb).min(i64::from(MAX_LEVEL));
+            if level != 0 {
+                out.nz[k % 4] += 1;
+                out.levels[k % 4][k / 4] = if w[r] < 0 {
+                    -level as i32
+                } else {
+                    level as i32
+                };
+                let e = m - (level << 8);
+                out.err += e * e;
+            } else {
+                out.err += m * m;
+            }
+        }
+        out
+    }
+
+    /// Rate-aware pass over a block from [`Self::start8`]: with `rd`,
+    /// levels of magnitude one are dropped, highest frequency first,
+    /// where that lowers `error² + λ·bits`. `nc` are the §9.2.1.1
+    /// contexts of the four 4x4 blocks.
+    pub(crate) fn finish8(&self, b: &mut Block8Quant, nc: [i32; 4], rd: bool) {
+        let mut bits = [0u32; 4];
+        for i in 0..4 {
+            bits[i] = residual_len(nc[i], &b.levels[i]);
+        }
+        if rd {
+            for k in (0..64).rev() {
+                let (i, j) = (k % 4, k / 4);
+                if b.levels[i][j].abs() != 1 {
+                    continue;
+                }
+                let keep = b.levels[i][j];
+                b.levels[i][j] = 0;
+                let nb = residual_len(nc[i], &b.levels[i]);
+                let de = 512 * b.mag[k] - 65536;
+                if de + self.rd_per_bit * (i64::from(nb) - i64::from(bits[i])) < 0 {
+                    bits[i] = nb;
+                    b.err += de;
+                    b.nz[i] -= 1;
+                } else {
+                    b.levels[i][j] = keep;
+                }
+            }
+        }
+        b.bits = bits.iter().sum();
+    }
+}
+
+/// §8.5.13 — residual of an 8x8 block from its four interleaved level
+/// blocks.
+pub(crate) fn idct8(levels: &[[i32; 16]; 4], qp: i32) -> [i32; 64] {
+    let mut c = [0i32; 64];
+    for k in 0..64 {
+        c[ZIGZAG_8X8_FWD[k]] = levels[k % 4][k / 4];
+    }
+    inverse_transform_8x8(&c, qp, &FLAT8, 8).expect("qp in range")
+}
+
+/// Add an 8x8 residual to a prediction and clip.
+#[inline]
+pub(crate) fn add8(
+    pred: &[u8],
+    pred_stride: usize,
+    res: &[i32; 64],
+    out: &mut [u8],
+    stride: usize,
+) {
+    for r in 0..8 {
+        for c in 0..8 {
+            out[r * stride + c] =
+                (i32::from(pred[r * pred_stride + c]) + res[r * 8 + c]).clamp(0, 255) as u8;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -498,6 +653,44 @@ mod tests {
                 want.div_ceil(2),
                 "{w}x{h}"
             );
+        }
+    }
+
+    /// The 8x8 path: forward transform, quantiser and §8.5.13 inverse
+    /// reproduce a residual to within the quantiser step, and the
+    /// rate-aware pass only ever removes levels.
+    #[test]
+    fn quantiser_8x8_round_trip_error_is_bounded_by_the_step() {
+        let mut seed = 5u32;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            (seed >> 16) as i32
+        };
+        for qp in [0, 7, 18, 26, 33, 44, 51] {
+            let q = Quant::new(qp);
+            for _ in 0..100 {
+                let (mut src, mut pred) = ([0u8; 64], [0u8; 64]);
+                for k in 0..64 {
+                    pred[k] = (rnd() % 100 + 70) as u8;
+                    src[k] = (i32::from(pred[k]) + rnd() % 120 - 60).clamp(0, 255) as u8;
+                }
+                let w = fdct8_diff(&src, 8, &pred, 8);
+                let mut b = q.start8(&w, true);
+                let before = b.nz;
+                q.finish8(&mut b, [0; 4], false);
+                let r = idct8(&b.levels, qp);
+                let sse: i64 = (0..64)
+                    .map(|k| i64::from(i32::from(src[k]) - i32::from(pred[k]) - r[k]).pow(2))
+                    .sum();
+                let step2 = q.qstep2_q12 as f64 / 4096.0;
+                assert!(
+                    (sse as f64) <= 64.0 * (step2 / 3.0 + 1.0) * 1.5,
+                    "qp {qp}: sse {sse}"
+                );
+                q.finish8(&mut b, [0; 4], true);
+                assert!((0..4).all(|i| b.nz[i] <= before[i]));
+                assert!(b.err_zero >= 0 && b.err >= 0);
+            }
         }
     }
 

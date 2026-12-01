@@ -20,7 +20,12 @@ pub(crate) fn i16_mb_type(mode: u8, cbp_luma: u8, cbp_chroma: u8) -> u32 {
 /// Write the macroblock layer of `mb` (not P_Skip / B_Skip — skipped
 /// macroblocks are runs in the slice data).
 pub(crate) fn write_mb<S: Sink>(s: &mut S, mb: &MbCode, nb: &Nb<'_>, sx: Syntax) {
-    let Syntax { kind, nrefs, mono } = sx;
+    let Syntax {
+        kind,
+        nrefs,
+        mono,
+        t8,
+    } = sx;
     // §7.3.5 coded_block_pattern me(v): Table 9-4 column by
     // ChromaArrayType.
     let cbp_code = |intra: bool, luma: u8, chroma: u8| match (mono, intra) {
@@ -30,6 +35,24 @@ pub(crate) fn write_mb<S: Sink>(s: &mut S, mb: &MbCode, nb: &Nb<'_>, sx: Syntax)
         (true, false) => inter_cbp_to_codenum_0_3(luma),
     };
     let info = &mb.info;
+    // §7.3.5 — transform_size_8x8_flag of an inter macroblock follows
+    // coded_block_pattern when there is luma residual (the sub-
+    // macroblocks are never smaller than 8x8 and
+    // direct_8x8_inference_flag is 1).
+    let flag_after_cbp = |s: &mut S| {
+        if t8 && info.cbp_luma != 0 {
+            s.u(1, u32::from(info.t8));
+        }
+    };
+    // prev_intra{4x4,8x8}_pred_mode_flag / rem_intra{4x4,8x8}_pred_mode.
+    let write_mode = |s: &mut S, pred: u8, mode: u8| {
+        if mode == pred {
+            s.u(1, 1);
+        } else {
+            s.u(1, 0);
+            s.u(3, u32::from(if mode < pred { mode } else { mode - 1 }));
+        }
+    };
     // Tables 7-13 / 7-14: the intra types follow the inter ones.
     let intra_offset = match kind {
         Kind::I => 0,
@@ -42,6 +65,7 @@ pub(crate) fn write_mb<S: Sink>(s: &mut S, mb: &MbCode, nb: &Nb<'_>, sx: Syntax)
             // B_Direct_16x16: no prediction syntax.
             s.ue(0);
             s.ue(cbp_code(false, info.cbp_luma, info.cbp_chroma));
+            flag_after_cbp(s);
         }
         Class::Inter if kind == Kind::B => {
             s.ue(b_mb_type(info.part, &info.dir));
@@ -64,6 +88,7 @@ pub(crate) fn write_mb<S: Sink>(s: &mut S, mb: &MbCode, nb: &Nb<'_>, sx: Syntax)
                 }
             }
             s.ue(cbp_code(false, info.cbp_luma, info.cbp_chroma));
+            flag_after_cbp(s);
         }
         Class::Inter => {
             s.ue(match info.part {
@@ -96,19 +121,28 @@ pub(crate) fn write_mb<S: Sink>(s: &mut S, mb: &MbCode, nb: &Nb<'_>, sx: Syntax)
                 s.se(i32::from(d.1));
             }
             s.ue(cbp_code(false, info.cbp_luma, info.cbp_chroma));
+            flag_after_cbp(s);
+        }
+        Class::I8 => {
+            s.ue(intra_offset);
+            s.u(1, 1);
+            for b8 in 0..4 {
+                let (bx, by) = ((b8 % 2) * 2, (b8 / 2) * 2);
+                write_mode(s, predicted_i4_mode(nb, info, bx, by), info.i4[by * 4 + bx]);
+            }
+            if !mono {
+                s.ue(u32::from(info.chroma_mode));
+            }
+            s.ue(cbp_code(true, info.cbp_luma, info.cbp_chroma));
         }
         Class::I4 => {
             s.ue(intra_offset);
+            if t8 {
+                s.u(1, 0);
+            }
             for blk in 0..16 {
                 let (bx, by) = (BLK_X[blk], BLK_Y[blk]);
-                let pred = predicted_i4_mode(nb, info, bx, by);
-                let mode = info.i4[by * 4 + bx];
-                if mode == pred {
-                    s.u(1, 1);
-                } else {
-                    s.u(1, 0);
-                    s.u(3, u32::from(if mode < pred { mode } else { mode - 1 }));
-                }
+                write_mode(s, predicted_i4_mode(nb, info, bx, by), info.i4[by * 4 + bx]);
             }
             if !mono {
                 s.ue(u32::from(info.chroma_mode));

@@ -52,6 +52,9 @@ pub(crate) struct Syntax {
     pub nrefs: usize,
     /// ChromaArrayType 0: no chroma syntax elements.
     pub mono: bool,
+    /// PPS `transform_8x8_mode_flag`: `transform_size_8x8_flag` is
+    /// part of the macroblock layer.
+    pub t8: bool,
 }
 
 /// A motion vector (or vector difference) in quarter luma samples.
@@ -81,6 +84,8 @@ pub(crate) enum Class {
     I16,
     /// I_NxN with the 4x4 transform (Intra_4x4).
     I4,
+    /// I_NxN with the 8x8 transform (Intra_8x8).
+    I8,
 }
 
 /// Macroblock partitioning of an inter macroblock (Table 7-13).
@@ -161,9 +166,14 @@ pub(crate) struct MbInfo {
     pub nzc: [[u8; 4]; 2],
     /// Coded DC blocks: bit 0 Intra16x16DCLevel, bit 1 Cb DC, bit 2 Cr DC.
     pub dc_cbf: u8,
-    /// Intra4x4PredMode per block; 2 (DC) for every other class
-    /// (§8.3.1.1).
+    /// Intra4x4PredMode per block — for Intra_8x8 the mode of the 8x8
+    /// block a 4x4 block lies in; 2 (DC) for every other class
+    /// (§8.3.1.1, §8.3.2.1).
     pub i4: [u8; 16],
+    /// `transform_size_8x8_flag` (§7.4.5): the luma residual uses the
+    /// 8x8 transform. `luma` / `nz` then hold each 8x8 block as the
+    /// four interleaved 4x4 blocks of §7.3.5.3.2.
+    pub t8: bool,
     pub i16_mode: u8,
     pub chroma_mode: u8,
     pub cbp_luma: u8,
@@ -188,6 +198,7 @@ impl MbInfo {
             nzc: [[0; 4]; 2],
             dc_cbf: 0,
             i4: [2; 16],
+            t8: false,
             i16_mode: 0,
             chroma_mode: 0,
             cbp_luma: 0,
@@ -199,7 +210,20 @@ impl MbInfo {
 
     #[inline]
     pub(crate) fn is_intra(&self) -> bool {
-        matches!(self.class, Class::I16 | Class::I4)
+        matches!(self.class, Class::I16 | Class::I4 | Class::I8)
+    }
+
+    /// §9.3.3.1.1.9 — whether the transform block covering the 4x4
+    /// luma block `(bx, by)` has `coded_block_flag` 1: with the 8x8
+    /// transform (no flag of its own outside 4:4:4) that is the
+    /// block's coded_block_pattern bit.
+    #[inline]
+    pub(crate) fn luma_cbf(&self, bx: usize, by: usize) -> bool {
+        if self.t8 {
+            self.cbp_luma & (1 << ((by / 2) * 2 + bx / 2)) != 0
+        } else {
+            self.nz[by * 4 + bx] != 0
+        }
     }
 
     /// Whether the macroblock carries `mb_qp_delta` (§7.3.5).
