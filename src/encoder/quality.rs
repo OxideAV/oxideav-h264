@@ -20,9 +20,11 @@
 //!
 //! **The loop.** The controller keeps one number, the *level*: the QP
 //! at which P pictures are coded. I pictures are coded finer than the
-//! level by the session's I offset and B pictures two coarser — a
-//! distortion in a picture others predict from is paid again in each
-//! of them, one in a picture nothing predicts from is paid once.
+//! level by the session's I offset (2 for the first picture of a
+//! stream, which may be all there is; then what the GOP before
+//! measured; none in an all-intra stream) and B pictures two coarser
+//! — a distortion in a picture others predict from is paid again in
+//! each of them, one in a picture nothing predicts from is paid once.
 //! After each I or P picture its measured quality corrects the level:
 //!
 //! * an I picture is the root of its GOP and is re-coded (at most

@@ -6,7 +6,7 @@
 // byte-identical, and measures PSNR against the source. With `--ref`
 // it also encodes the clip with a black-box encoder at the same QPs
 // (`ffmpeg -c:v libx264 -preset medium -threads 1 -bf <ref-bf> -g <gop> -qp N`,
-// or with `--ref-x264` the stand-alone binary: `x264 --preset medium
+// or with `--ref-standalone` the stand-alone binary: `x264 --preset medium
 // --threads 1 --bframes <ref-bf> --keyint <gop> --min-keyint <gop> --qp N`);
 // `--ref-cavlc` adds `-coder 0` / `--no-cabac` to the reference.
 // and reports, per QP, the size ratio at equal PSNR plus the
@@ -14,7 +14,7 @@
 //
 // Usage:
 //   rd_compare <clip.yuv> <width> <height> [--qps 16,20,24,28,32,36]
-//              [--gop 24] [--fps 24] [--ref | --ref-x264] [--ref-bf N] [--ref-cavlc] [--work <dir>]
+//              [--gop 24] [--fps 24] [--ref | --ref-standalone] [--ref-bf N] [--ref-cavlc] [--work <dir>]
 //              [--threads N] [key=value ...]
 //
 // `key=value` pairs are encoder options (`cabac=true`, `effort=2`, ...).
@@ -48,9 +48,9 @@ struct Args {
     gop: u32,
     fps: u32,
     reference: bool,
-    /// Reference encoder run as the stand-alone `x264` binary instead
-    /// of through `ffmpeg`.
-    ref_x264: bool,
+    /// Reference encoder run as the stand-alone binary (second
+    /// command of the header) instead of the first.
+    ref_standalone: bool,
     /// B pictures of the reference encoder.
     ref_bf: u32,
     /// Reference encoder with CAVLC entropy coding.
@@ -75,7 +75,7 @@ fn parse_args() -> Args {
         gop: 24,
         fps: 24,
         reference: false,
-        ref_x264: false,
+        ref_standalone: false,
         ref_bf: 0,
         ref_cavlc: false,
         tools: true,
@@ -96,9 +96,9 @@ fn parse_args() -> Args {
             "--gop" => a.gop = it.next().expect("--gop N").parse().expect("gop"),
             "--fps" => a.fps = it.next().expect("--fps N").parse().expect("fps"),
             "--ref" => a.reference = true,
-            "--ref-x264" => {
+            "--ref-standalone" => {
                 a.reference = true;
-                a.ref_x264 = true;
+                a.ref_standalone = true;
             }
             "--ref-cavlc" => a.ref_cavlc = true,
             "--ref-bf" => a.ref_bf = it.next().expect("--ref-bf N").parse().expect("bf"),
@@ -206,7 +206,7 @@ fn decode_tool(stream_path: &Path, yuv_path: &Path) -> Vec<u8> {
 
 fn encode_reference(a: &Args, qp: u32, out: &Path) -> f64 {
     let t0 = Instant::now();
-    if a.ref_x264 {
+    if a.ref_standalone {
         run(Command::new("x264")
             .args(["--quiet", "--input-res", &format!("{}x{}", a.w, a.h)])
             .args(["--fps", &a.fps.to_string(), "--preset", "medium"])

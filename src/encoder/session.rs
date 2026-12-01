@@ -619,6 +619,7 @@ impl EncoderSession {
                 )
             }
         };
+        let quality_mode = quality.is_some();
         Self {
             enc: Encoder::new(ecfg),
             cfg,
@@ -635,7 +636,15 @@ impl EncoderSession {
             prev_hp: OnceLock::new(),
             prev_display_idx: 0,
             prev_src_y: Vec::new(),
-            auto_i_offset: auto_i_qp_offset_start(cfg.gop_length),
+            // A quality-targeted stream may well be a single picture,
+            // with nothing depending on it: its first IDR is coded only
+            // two finer than the level; later ones take the offset
+            // measured on the GOP before them.
+            auto_i_offset: if quality_mode {
+                auto_i_qp_offset_start(cfg.gop_length).max(-2)
+            } else {
+                auto_i_qp_offset_start(cfg.gop_length)
+            },
             gop_idr_bits: 0,
             gop_later_bits: 0,
             gop_later_count: 0,

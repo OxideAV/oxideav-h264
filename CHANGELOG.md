@@ -12,68 +12,80 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Quality-targeted rate mode** — `rc=crf` with a `crf` option
   (0..=51, default 23) on the registry encoder,
   `SessionRateControl::ConstantQuality` /
-  `SessionConfig::constant_quality` on the session. No bit budget:
-  each picture's quantiser follows from a constant quality target and
-  from what the pictures coded so far measured at their quantisers
-  (structural similarity of the reconstruction over the visible 8x8
-  luma blocks). Pictures of middling complexity land near QP
-  `crf + 5`; content a quantiser leaves cleaner than the target is
-  coded up to 5 QP coarser, harder content up to 5 finer. I pictures
-  are coded finer than the P level by the session's I offset (and
-  re-coded at most twice while the measurement moves the level), B
-  pictures two coarser.
+  `SessionConfig::constant_quality` on the session; 8-bit 4:2:0 /
+  4:0:0, I / P / B, both entropy coders. No bit budget: each picture's
+  quantiser follows from a constant quality target and from what the
+  pictures coded so far measured at their quantisers (structural
+  similarity of the reconstruction over the visible 8x8 luma blocks).
+  Pictures of middling complexity land near QP `crf + 5`; content a
+  quantiser leaves cleaner than the target is coded up to 5 QP
+  coarser, harder content up to 5 finer. I pictures are finer than
+  the P level by the I offset (2 for the first picture of a stream,
+  then as measured per GOP; none with `gop=1`) and re-coded at most
+  twice while the measurement moves the level; B pictures
+  `b_qp_offset` coarser. At equal total size over eight clips the
+  spread of luma SSIM across clips is 0.55 – 1.19 dB (standard
+  deviation) against 2.95 – 3.10 dB for constant QP.
 - **Adaptive quantisation** — `aq_strength` (registry),
   `SessionConfig::aq_strength`, `EncoderConfig::aq_strength`: a
   quantiser offset per macroblock (`mb_qp_delta`, §7.4.5) from the
   variance of its 8x8 luma blocks relative to the picture, finer on
-  flat areas and coarser on texture, under both entropy coders and
-  with every rate mode. Off by default except with `rc=crf` (1.0).
+  flat areas and coarser on texture, under both entropy coders, in
+  I / P / B pictures and with every rate mode. Strength 1.0: −4.9 %
+  rate at equal luma SSIM, +2.4 % at equal PSNR. Off by default
+  except with `rc=crf` (1.0).
+- **B pictures in the shared mode-decision core** (`encoder::uni`,
+  session and registry encoder, both entropy coders): B_Skip /
+  B_Direct_16x16 with spatial direct prediction (§8.4.1.2.2), one or
+  two partitions each predicted from list 0, list 1 or both (every
+  Table 7-14 type), B_8x8 with direct / L0 / L1 / Bi sub-macroblocks,
+  the intra alternatives — each by `SSD + λ·bits`, so CAVLC and CABAC
+  reconstruct identical B pictures too. `b_qp_offset` (default 2):
+  B pictures coarser than P pictures under `rc=cqp` / `rc=crf`.
+  BD-rate of `bframes=2` against a black-box encoder with two B
+  pictures: +20.5 % → +2.3 % (CABAC), +49.0 % → +11.0 % (CAVLC
+  against its CABAC); 6 – 10 times faster on one thread. The older
+  per-entropy-coder B paths remain behind the stateless
+  `Encoder::encode_b*` entry points.
+- **8x8 transform and Intra_8x8 in the shared core — High profile on
+  the session path**: `transform_8x8=true` for 8-bit 4:2:0 / grey
+  input (with the default `deblock`, `intra_4x4`, `intra_8x8` and no
+  `lossless`) is now coded by the session — per macroblock the 4x4 or
+  8x8 luma transform for inter residuals and Intra_8x8 next to
+  Intra_4x4 / Intra_16x16, chosen by cost, both entropy coders — and
+  so gains B pictures, several reference pictures and every rate mode
+  (`SessionConfig::transform_8x8`). Worth 1.4 – 2.5 BD-rate points.
+  These streams change; the other High-family routes do not.
+- **Wavefront threading of the session**: under a worker budget the
+  macroblock rows of an I, P or B picture are analysed concurrently
+  (a row follows the row above one macroblock behind) and the slice
+  is written afterwards; byte-identical streams at every thread count.
+  1280x720: 18 → 91 fps at 8 threads (`effort=1`, CABAC),
+  33 → 136 fps with `bframes=2`. Rate-controlled pictures keep their
+  rows in sequence.
 - `EncodedP::skipped_mb_count`.
 - `examples/size_sweep` (picture-size sweep against a black-box
   decoder); `examples/rd_compare` reports luma SSIM and its BD-rate,
-  and takes `--ref-x264` / `--ref-bf`.
-
-### Changed
-
-- **B pictures are decided by the shared mode-decision core**
-  (`encoder::uni`, session and registry encoder, both entropy
-  coders): B_Skip / B_Direct_16x16 with spatial direct prediction
-  (§8.4.1.2.2), one or two partitions each predicted from list 0,
-  list 1 or both (every Table 7-14 type), B_8x8 with direct / L0 /
-  L1 / Bi sub-macroblocks, Intra_16x16 / Intra_4x4 as alternatives —
-  each by `SSD + λ·bits`, so CAVLC and CABAC reconstruct identical B
-  pictures too. B pictures are coded `b_qp_offset` (new option,
-  default 2) coarser than P pictures under `rc=cqp` / `rc=crf`.
-  The older per-entropy-coder B paths remain behind the stateless
-  `Encoder::encode_b*` entry points.
-
-- **High profile on the session path**: `transform_8x8=true` for
-  8-bit 4:2:0 / grey input (with the default `deblock`, `intra_4x4`,
-  `intra_8x8` and no `lossless`) is now coded by the session — per
-  macroblock the 4x4 or 8x8 luma transform for inter residuals and
-  Intra_8x8 next to Intra_4x4 / Intra_16x16, chosen by cost, both
-  entropy coders — and so gains B pictures, several reference
-  pictures and every rate mode (`SessionConfig::transform_8x8`).
-  These streams change; the other High-family routes do not.
-
-### Fixed
-
-- **`frame_num` of non-reference B pictures** (session / registry
-  encoder): they carried the preceding reference picture's
-  `frame_num`; §7.4.3 requires a different value (the exceptions
-  concern field pairs), i.e. that value plus one.
+  and takes `--ref-standalone`, `--ref-bf`, `--ref-cavlc`.
 
 ### Changed
 
 - **Pictures that are not whole macroblocks: the decisions see the
   visible picture only** (shared mode-decision core). Distortion is
   summed over the visible samples, the motion search ignores the
-  padding, an Intra_4x4 block entirely in the padding takes the
-  cheapest mode with no residual, and the residual of a block that
-  straddles the picture edge is continued flat into the padding
-  instead of coding whatever the padding holds. A last column / row
-  showing fewer than 8 samples counts 8.
-
+  padding, an intra block entirely in the padding takes the cheapest
+  mode with no residual, and the residual of a block that straddles
+  the picture edge is continued flat into the padding instead of
+  coding whatever the padding holds. A last column / row showing
+  fewer than 8 samples counts 8. Streams of sizes off the macroblock
+  grid change (0 – 0.9 % smaller at equal PSNR at QP 18 – 30); streams
+  of whole-macroblock sizes do not.
+- Speed of the shared core on one thread: the SATD, SAD and
+  averaged-prediction loops of the motion search run on fixed-width
+  rows — 15 – 20 % less CPU time, byte-identical streams.
+- Bit-identity pins: the B access units of the two B-picture streams
+  re-pinned (new B decisions, `b_qp_offset`, `frame_num`); every I
+  and P access unit of every pinned stream is unchanged.
 - **One mode-decision core for the I and P pictures of the 8-bit
   4:2:0 / 4:0:0 encoder** (`encoder::uni`; `EncoderSession` and the
   registry encoder use it, the stateless `Encoder::encode_idr` /
@@ -142,6 +154,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`frame_num` of non-reference B pictures** (session / registry
+  encoder): they carried the preceding reference picture's
+  `frame_num`; §7.4.3 requires a different value (the exceptions
+  concern field pairs), i.e. that value plus one.
 - CABAC intra chroma prediction mode selection compared each candidate
   predictor against the wrong source block (macroblock coordinates were
   passed where sample coordinates are expected), so the mode was

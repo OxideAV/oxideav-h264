@@ -365,3 +365,37 @@ fn frame_num_of_every_picture_differs_from_the_preceding_reference() {
         }
     }
 }
+
+/// A single picture: with `gop=1` (nothing is predicted from it) it is
+/// coded at the level, `crf + 5` within the ±5 the content moves it;
+/// as the first picture of a longer GOP the centre is two finer.
+#[test]
+fn crf_single_picture_sits_at_the_level() {
+    for content in [Content::Smooth, Content::Busy, Content::Grain] {
+        for crf in [10i32, 18, 25, 33] {
+            let crf_s = crf.to_string();
+            let still = slices(&encode(
+                content,
+                &[("rc", "crf"), ("crf", crf_s.as_str()), ("gop", "1")],
+                1,
+            ));
+            assert_eq!(still.len(), 1);
+            assert!(
+                (crf..=crf + 10).contains(&still[0].1),
+                "crf {crf} gop=1: QP {}",
+                still[0].1
+            );
+            let first = slices(&encode(
+                content,
+                &[("rc", "crf"), ("crf", crf_s.as_str())],
+                1,
+            ));
+            assert!(
+                (crf - 2..=crf + 8).contains(&first[0].1) && first[0].1 <= still[0].1,
+                "crf {crf}: first IDR of a GOP at QP {}, lone picture at QP {}",
+                first[0].1,
+                still[0].1
+            );
+        }
+    }
+}
