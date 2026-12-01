@@ -7,7 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Quality-targeted rate mode** — `rc=crf` with a `crf` option
+  (0..=51, default 23) on the registry encoder,
+  `SessionRateControl::ConstantQuality` /
+  `SessionConfig::constant_quality` on the session. No bit budget:
+  each picture's quantiser follows from a constant quality target and
+  from what the pictures coded so far measured at their quantisers
+  (structural similarity of the reconstruction over the visible 8x8
+  luma blocks). Pictures of middling complexity land near QP
+  `crf + 5`; content a quantiser leaves cleaner than the target is
+  coded up to 5 QP coarser, harder content up to 5 finer. I pictures
+  are coded finer than the P level by the session's I offset (and
+  re-coded at most twice while the measurement moves the level), B
+  pictures two coarser.
+- **Adaptive quantisation** — `aq_strength` (registry),
+  `SessionConfig::aq_strength`, `EncoderConfig::aq_strength`: a
+  quantiser offset per macroblock (`mb_qp_delta`, §7.4.5) from the
+  variance of its 8x8 luma blocks relative to the picture, finer on
+  flat areas and coarser on texture, under both entropy coders and
+  with every rate mode. Off by default except with `rc=crf` (1.0).
+- `EncodedP::skipped_mb_count`.
+- `examples/size_sweep` (picture-size sweep against a black-box
+  decoder); `examples/rd_compare` reports luma SSIM and its BD-rate,
+  and takes `--ref-x264` / `--ref-bf`.
+
 ### Changed
+
+- **Pictures that are not whole macroblocks: the decisions see the
+  visible picture only** (shared mode-decision core). Distortion is
+  summed over the visible samples, the motion search ignores the
+  padding, an Intra_4x4 block entirely in the padding takes the
+  cheapest mode with no residual, and the residual of a block that
+  straddles the picture edge is continued flat into the padding
+  instead of coding whatever the padding holds. A last column / row
+  showing fewer than 8 samples counts 8.
 
 - **One mode-decision core for the I and P pictures of the 8-bit
   4:2:0 / 4:0:0 encoder** (`encoder::uni`; `EncoderSession` and the

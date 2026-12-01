@@ -69,6 +69,10 @@ pub(crate) struct Search<'a> {
     /// level allows (Table A-1 `MaxVmvR`, and the horizontal range of
     /// §A.3.1).
     pub mv_limit: (i32, i32),
+    /// Visible luma size of the picture: the distortion of a block
+    /// counts its visible samples only, so the search does not chase
+    /// the padding.
+    pub vis: (usize, usize),
 }
 
 impl Search<'_> {
@@ -103,6 +107,8 @@ impl Search<'_> {
 
     #[inline]
     fn sad(&self, x: usize, y: usize, w: usize, h: usize, mv: Mv) -> u32 {
+        let w = w.min(self.vis.0.saturating_sub(x));
+        let h = h.min(self.vis.1.saturating_sub(y));
         self.refp.hp.sad_rect(
             self.src,
             self.stride,
@@ -138,6 +144,23 @@ impl Search<'_> {
         cands: &[Mv],
     ) -> Found {
         let whole = |mv: Mv| (((mv.0 + 2) >> 2) << 2, ((mv.1 + 2) >> 2) << 2);
+        // Visible part of the block, and the same rounded up to whole
+        // 4x4 blocks for the transformed metric.
+        let vw = w.min(self.vis.0.saturating_sub(x));
+        let vh = h.min(self.vis.1.saturating_sub(y));
+        if vw == 0 || vh == 0 {
+            // Nothing of the block is shown: the cheapest vector.
+            let mv = if self.valid(x, y, w, h, mvp) {
+                mvp
+            } else {
+                self.clamp(x, y, w, h, whole(mvp))
+            };
+            return Found {
+                mv,
+                cost: self.rate(mv, mvp),
+            };
+        }
+        let (sw, sh) = (vw.next_multiple_of(4), vh.next_multiple_of(4));
         let mut best = self.clamp(x, y, w, h, whole(mvp));
         let mut best_cost = self.sad(x, y, w, h, best) + self.rate(best, mvp);
         let try_mv = |mv: Mv, best: &mut Mv, best_cost: &mut u32| {
@@ -161,7 +184,7 @@ impl Search<'_> {
         // Coarse stage: when the start point is poor (more than about
         // three grey levels per sample), probe the eight compass
         // points at 8, 4 and 2 samples around the running best.
-        if best_cost > (3 * w * h) as u32 {
+        if best_cost > (3 * vw * vh) as u32 {
             for step in [8i16, 4, 2] {
                 let centre = best;
                 for (dx, dy) in [
@@ -199,8 +222,8 @@ impl Search<'_> {
                 self.refp.hp.predict(
                     4 * x as i32 + i32::from(mv.0),
                     4 * y as i32 + i32::from(mv.1),
-                    w,
-                    h,
+                    sw,
+                    sh,
                     scratch,
                     16,
                 );
@@ -209,8 +232,8 @@ impl Search<'_> {
                     self.stride,
                     scratch,
                     16,
-                    w,
-                    h,
+                    sw,
+                    sh,
                 )
             } else {
                 self.sad(x, y, w, h, mv)

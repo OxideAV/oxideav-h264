@@ -32,6 +32,7 @@
 use crate::encoder::halfpel::HalfPel;
 use crate::encoder::nal::build_filler_nal;
 use crate::encoder::pad::CodedGeometry;
+use crate::encoder::quality::{QualityControl, picture_quality_db};
 use crate::encoder::rate_control::{
     RateControlConfig, RateControlMode, RateController, RcFrameKind,
 };
@@ -54,6 +55,13 @@ pub enum SessionRateControl {
     ConstantQp(i32),
     /// Feedback rate control per [`RateControlConfig`].
     Controlled(RateControlConfig),
+    /// Constant quality target without a bit budget (the registry
+    /// encoder's `rc=crf`): the value is the `crf` number, 0..=51,
+    /// lower = better. Each picture's quantiser follows from the
+    /// target and from what the pictures coded so far measured at
+    /// their quantisers; pictures of middling complexity land near QP
+    /// `crf + 5`. See the crate README, "Quality-targeted rate mode".
+    ConstantQuality(f32),
 }
 
 /// Session configuration.
@@ -110,9 +118,19 @@ pub struct SessionConfig {
     /// GOPs under 12 pictures and none for an all-intra stream).
     /// `Some(0)` codes every picture at the session QP.
     pub i_qp_offset: Option<i32>,
+    /// Adaptive quantisation strength, see
+    /// [`EncoderConfig::aq_strength`]. Default 0 (off).
+    pub aq_strength: f32,
 }
 
 impl SessionConfig {
+    /// Set [`SessionConfig::aq_strength`].
+    #[must_use]
+    pub fn with_aq_strength(mut self, v: f32) -> Self {
+        self.aq_strength = v;
+        self
+    }
+
     /// Set [`SessionConfig::i_qp_offset`].
     #[must_use]
     pub fn with_i_qp_offset(mut self, v: Option<i32>) -> Self {
@@ -155,6 +173,16 @@ impl SessionConfig {
             effort: 1,
             refs: 1,
             i_qp_offset: None,
+            aq_strength: 0.0,
+        }
+    }
+
+    /// Quality-targeted session ([`SessionRateControl::ConstantQuality`]),
+    /// CAVLC, one-second GOP at 30 fps.
+    pub fn constant_quality(width: u32, height: u32, crf: f32) -> Self {
+        Self {
+            rate_control: SessionRateControl::ConstantQuality(crf),
+            ..Self::constant_qp(width, height, 26)
         }
     }
 
@@ -172,6 +200,7 @@ impl SessionConfig {
             effort: 1,
             refs: 1,
             i_qp_offset: None,
+            aq_strength: 0.0,
         }
     }
 }
@@ -328,6 +357,9 @@ pub struct EncoderSession {
     /// macroblocks) and the SPS cropping that restores the picture.
     geom: CodedGeometry,
     rc: Option<RateController>,
+    /// The quality loop of a [`SessionRateControl::ConstantQuality`]
+    /// session.
+    quality: Option<QualityControl>,
     /// Round-430 — §E.1.2 NAL HRD block emitted in the SPS VUI of
     /// rate-controlled sessions; also supplies the §D.1.2 / §D.1.3
     /// field widths for the buffering_period / pic_timing SEI. `None`
@@ -452,8 +484,14 @@ impl EncoderSession {
         // picture; keep a whole mini-GOP well inside half that range
         // so the decoder's wrap heuristic never mis-orders it.
         assert!(cfg.b_frames <= 16, "b_frames must be <= 16");
-        if let SessionRateControl::ConstantQp(qp) = cfg.rate_control {
-            assert!((0..=51).contains(&qp), "constant QP out of 0..=51");
+        match cfg.rate_control {
+            SessionRateControl::ConstantQp(qp) => {
+                assert!((0..=51).contains(&qp), "constant QP out of 0..=51");
+            }
+            SessionRateControl::ConstantQuality(crf) => {
+                assert!((0.0..=51.0).contains(&crf), "crf out of 0..=51");
+            }
+            SessionRateControl::Controlled(_) => {}
         }
         let chroma_format_idc = if cfg.monochrome { 0 } else { 1 };
         let geom = CodedGeometry::new(cfg.width, cfg.height, chroma_format_idc, true)
@@ -467,6 +505,7 @@ impl EncoderSession {
             ecfg.profile_idc = 100;
         }
         ecfg.effort = cfg.effort;
+        ecfg.aq_strength = cfg.aq_strength;
         // §A.3.1 — the decoded picture buffer the level grants.
         let pic_mbs = (geom.coded_width / 16) * (geom.coded_height / 16);
         let dpb_frames = (crate::h264_decoder::max_dpb_mbs_for_level(ecfg.level_idc, false)
@@ -494,8 +533,18 @@ impl EncoderSession {
         if let SessionRateControl::ConstantQp(qp) = cfg.rate_control {
             ecfg.qp = qp;
         }
+        let quality = match cfg.rate_control {
+            SessionRateControl::ConstantQuality(crf) => {
+                let q = QualityControl::new(f64::from(crf));
+                ecfg.qp = q.qp(0);
+                Some(q)
+            }
+            _ => None,
+        };
         let (rc, hrd) = match cfg.rate_control {
-            SessionRateControl::ConstantQp(_) => (None, None),
+            SessionRateControl::ConstantQp(_) | SessionRateControl::ConstantQuality(_) => {
+                (None, None)
+            }
             SessionRateControl::Controlled(rcfg) => {
                 // Round-430 — HRD/VUI signalling: annotate the stream
                 // with §E.1.1 timing info + a §E.1.2 NAL HRD block
@@ -532,6 +581,7 @@ impl EncoderSession {
             cfg,
             geom,
             rc,
+            quality,
             hrd,
             idx: 0,
             encoded: 0,
@@ -1015,10 +1065,70 @@ impl EncoderSession {
             .as_ref()
             .map(|rc| (rc.plan_frame(rc_kind), rc.config().max_qp));
         let (pic, qp_used, filler_bits) = match rc_plan {
+            None if self.quality.is_some() => {
+                let mut qc = self.quality.take().expect("checked");
+                let (stride, vw, vh) = (
+                    self.geom.coded_width as usize,
+                    self.cfg.width as usize,
+                    self.cfg.height as usize,
+                );
+                let measure = |pic: &AuPic| match pic {
+                    AuPic::Anchor(p) => {
+                        picture_quality_db(frame.y, p.as_ref().recon_y, stride, vw, vh)
+                    }
+                    AuPic::B(_) => 0.0,
+                };
+                let out = match kind {
+                    SessionFrameKind::Idr => {
+                        // Finer than the level by the I offset; coded
+                        // again while the measurement moves the level.
+                        let off = self.cfg.i_qp_offset.unwrap_or(self.auto_i_offset);
+                        let mut qp = qc.qp(off);
+                        let mut pic =
+                            self.encode_pic(frame, kind, frame_num, poc_lsb, qp, None, l1);
+                        let mut db = measure(&pic);
+                        for _ in 0..2 {
+                            let moved = qc.correct_from_intra(off, db);
+                            let next = qc.qp(off);
+                            if !moved || next == qp {
+                                break;
+                            }
+                            let again =
+                                self.encode_pic(frame, kind, frame_num, poc_lsb, next, None, l1);
+                            let db_again = measure(&again);
+                            qc.observe_slope(qp, db, next, db_again);
+                            (qp, pic, db) = (next, again, db_again);
+                        }
+                        (pic, qp, 0)
+                    }
+                    SessionFrameKind::P => {
+                        let qp = qc.qp(0);
+                        let pic = self.encode_pic(frame, kind, frame_num, poc_lsb, qp, None, l1);
+                        let skipped = match &pic {
+                            AuPic::Anchor(PrevPic::P(e)) => e.skipped_mb_count,
+                            _ => 0,
+                        };
+                        let mbs = (self.geom.coded_width / 16) * (self.geom.coded_height / 16);
+                        qc.correct_from_inter(
+                            measure(&pic),
+                            1.0 - f64::from(skipped) / f64::from(mbs.max(1)),
+                        );
+                        (pic, qp, 0)
+                    }
+                    SessionFrameKind::B => {
+                        // Nothing predicts from a B picture.
+                        let qp = qc.qp(2);
+                        let pic = self.encode_pic(frame, kind, frame_num, poc_lsb, qp, None, l1);
+                        (pic, qp, 0)
+                    }
+                };
+                self.quality = Some(qc);
+                out
+            }
             None => {
                 let mut qp = match self.cfg.rate_control {
                     SessionRateControl::ConstantQp(q) => q,
-                    SessionRateControl::Controlled(_) => unreachable!(),
+                    _ => unreachable!("handled above"),
                 };
                 // The IDR picture is the root of every prediction
                 // chain of its GOP: it is coded finer than the P

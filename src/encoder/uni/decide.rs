@@ -29,6 +29,10 @@ pub(crate) struct Pic<'a> {
     pub w: usize,
     pub h: usize,
     pub w_mbs: usize,
+    /// Visible luma size (§7.4.2.1.1 cropping): what lies beyond is
+    /// padding the decoder never outputs.
+    pub vis_w: usize,
+    pub vis_h: usize,
     /// Unfiltered reconstruction of the current picture.
     pub rec_y: Vec<u8>,
     pub rec_u: Vec<u8>,
@@ -91,6 +95,60 @@ impl Pic<'_> {
         self.w / 2
     }
 
+    /// Visible luma columns and rows of the macroblock (1..=16).
+    #[inline]
+    fn vis(&self, at: &At<'_>) -> (usize, usize) {
+        (
+            (self.vis_w - at.mb_x * 16).min(16),
+            (self.vis_h - at.mb_y * 16).min(16),
+        )
+    }
+
+    /// The source luma of the macroblock as a 16-wide tile. A decoder
+    /// never shows the samples outside the visible area, so what the
+    /// source holds there is free: they are set to the prediction plus
+    /// the residual of the nearest visible sample ([`extend_residual`]).
+    #[inline]
+    fn luma_tile(&self, at: &At<'_>, pred: &[u8; 256]) -> [u8; 256] {
+        let src = self.src_luma(at);
+        let (vw, vh) = self.vis(at);
+        let mut t = *pred;
+        for r in 0..vh {
+            t[r * 16..r * 16 + vw].copy_from_slice(&src[r * self.w..][..vw]);
+        }
+        extend_residual(&mut t, pred, 16, vw, vh);
+        t
+    }
+
+    /// [`Self::luma_tile`] for a chroma plane (8-wide tile).
+    #[inline]
+    fn chroma_tile(&self, at: &At<'_>, plane: usize, pred: &[u8; 64]) -> [u8; 64] {
+        let src = self.src_chroma(at, plane);
+        let (vw, vh) = self.vis(at);
+        let (vw, vh) = (vw.div_ceil(2), vh.div_ceil(2));
+        let cw = self.cw();
+        let mut t = *pred;
+        for r in 0..vh {
+            t[r * 8..r * 8 + vw].copy_from_slice(&src[r * cw..][..vw]);
+        }
+        extend_residual(&mut t, pred, 8, vw, vh);
+        t
+    }
+
+    /// SSD of a macroblock reconstruction against the source over the
+    /// visible samples.
+    fn mb_ssd(&self, at: &At<'_>, y: &[u8; 256], u: &[u8; 64], v: &[u8; 64]) -> u32 {
+        let (vw, vh) = self.vis(at);
+        let mut d = ssd(self.src_luma(at), self.w, y, 16, vw, vh);
+        if !self.mono {
+            let cw = self.cw();
+            let (cvw, cvh) = (vw.div_ceil(2), vh.div_ceil(2));
+            d += ssd(self.src_chroma(at, 0), cw, u, 8, cvw, cvh)
+                + ssd(self.src_chroma(at, 1), cw, v, 8, cvw, cvh);
+        }
+        d
+    }
+
     #[inline]
     fn src_luma(&self, at: &At<'_>) -> &[u8] {
         &self.src_y[at.mb_y * 16 * self.w + at.mb_x * 16..]
@@ -111,7 +169,7 @@ impl Pic<'_> {
         pred: &[u8; 256],
         rec: &mut [u8; 256],
     ) {
-        let src = self.src_luma(at);
+        let src = self.luma_tile(at, pred);
         let rd = self.effort >= 1;
         mb.info.cbp_luma = 0;
         mb.info.nz = [0; 16];
@@ -120,12 +178,7 @@ impl Pic<'_> {
             let mut any = false;
             for blk in b8 * 4..b8 * 4 + 4 {
                 let (bx, by) = (BLK_X[blk], BLK_Y[blk]);
-                let w = fdct4_diff(
-                    &src[by * 4 * self.w + bx * 4..],
-                    self.w,
-                    &pred[by * 64 + bx * 4..],
-                    16,
-                );
+                let w = fdct4_diff(&src[by * 64 + bx * 4..], 16, &pred[by * 64 + bx * 4..], 16);
                 let nc = nc_luma(&at.nb, &mb.info, bx, by);
                 let bq = q.block(&w, false, 0, nc, rd);
                 mb.luma[blk] = bq.levels;
@@ -172,7 +225,6 @@ impl Pic<'_> {
         rec: [&mut [u8; 64]; 2],
     ) {
         let rd = self.effort >= 1;
-        let cw = self.cw();
         mb.info.nzc = [[0; 4]; 2];
         mb.info.dc_cbf &= 1;
         mb.info.cbp_chroma = 0;
@@ -183,13 +235,13 @@ impl Pic<'_> {
         let mut any_ac = false;
         let mut any_dc = false;
         for plane in 0..2 {
-            let src = self.src_chroma(at, plane);
+            let src = self.chroma_tile(at, plane, pred[plane]);
             let mut dc = [0i32; 4];
             for blk in 0..4 {
                 let (cx, cy) = (blk % 2, blk / 2);
                 let w = fdct4_diff(
-                    &src[cy * 4 * cw + cx * 4..],
-                    cw,
+                    &src[cy * 32 + cx * 4..],
+                    8,
                     &pred[plane][cy * 32 + cx * 4..],
                     8,
                 );
@@ -303,7 +355,7 @@ impl Pic<'_> {
         let e = EdgeN::<16>::gather(&self.rec_y, self.w, at.mb_x, at.mb_y);
         let mut pred = [0u8; 256];
         e.predict(mode, &mut pred);
-        let src = self.src_luma(at);
+        let src = self.luma_tile(at, &pred);
         mb.info.class = Class::I16;
         mb.info.i16_mode = mode;
         mb.info.i4 = [2; 16];
@@ -316,12 +368,7 @@ impl Pic<'_> {
         let mut any = false;
         for blk in 0..16 {
             let (bx, by) = (BLK_X[blk], BLK_Y[blk]);
-            let w = fdct4_diff(
-                &src[by * 4 * self.w + bx * 4..],
-                self.w,
-                &pred[by * 64 + bx * 4..],
-                16,
-            );
+            let w = fdct4_diff(&src[by * 64 + bx * 4..], 16, &pred[by * 64 + bx * 4..], 16);
             dcm[by * 4 + bx] = w[0];
             let nc = nc_luma(&at.nb, &mb.info, bx, by);
             let bq = q.block(&w, true, 1, nc, rd);
@@ -376,9 +423,16 @@ impl Pic<'_> {
         mb.info.dc_cbf &= !1;
         mb.info.cbp_luma = 0;
         let origin = at.mb_y * 16 * w + at.mb_x * 16;
+        let (vw, vh) = self.vis(at);
         for blk in 0..16 {
             let (bx, by) = (BLK_X[blk], BLK_Y[blk]);
             let o = origin + by * 4 * w + bx * 4;
+            // Visible columns / rows of the block.
+            let (bvw, bvh) = (
+                vw.saturating_sub(bx * 4).min(4),
+                vh.saturating_sub(by * 4).min(4),
+            );
+            let hidden = bvw == 0 || bvh == 0;
             let e = Edge4::gather(&self.rec_y, w, self.w_mbs, at.mb_x, at.mb_y, bx, by);
             let predicted = predicted_i4_mode(&at.nb, &mb.info, bx, by);
             let mut best = (u32::MAX, 2u8, [0u8; 16]);
@@ -389,14 +443,27 @@ impl Pic<'_> {
                 }
                 e.predict(mode, &mut pred);
                 let mode_bits = if mode == predicted { 1.0 } else { 4.0 };
-                let c = satd4(&self.src_y[o..], w, &pred) + (q.lambda_abs * mode_bits) as u32;
+                // A block nobody sees takes the cheapest mode.
+                let dist = if hidden {
+                    0
+                } else {
+                    satd4(&self.src_y[o..], w, &pred)
+                };
+                let c = dist + (q.lambda_abs * mode_bits) as u32;
                 if c < best.0 {
                     best = (c, mode, pred);
                 }
             }
             let (_, mode, pred) = best;
             mb.info.i4[by * 4 + bx] = mode;
-            let coef = fdct4_diff(&self.src_y[o..], w, &pred, 4);
+            let mut sb = pred;
+            for r in 0..bvh {
+                sb[r * 4..r * 4 + bvw].copy_from_slice(&self.src_y[o + r * w..][..bvw]);
+            }
+            if !hidden {
+                extend_residual(&mut sb, &pred, 4, bvw, bvh);
+            }
+            let coef = fdct4_diff(&sb, 4, &pred, 4);
             let nc = nc_luma(&at.nb, &mb.info, bx, by);
             let bq = q.block(&coef, true, 0, nc, rd);
             mb.luma[blk] = bq.levels;
@@ -435,7 +502,7 @@ impl Pic<'_> {
             mono: self.mono,
         };
         write_mb(&mut c, &t.mb, &at.nb, sx);
-        let d = ssd(self.src_luma(at), self.w, &t.y, 16, 16, 16) + self.chroma_ssd(at, &t.u, &t.v);
+        let d = self.mb_ssd(at, &t.y, &t.u, &t.v);
         t.j = d as f32 + q.lambda * c.bits as f32;
     }
 
@@ -528,15 +595,6 @@ impl Pic<'_> {
         }
         self.store(&at, &best);
         best.mb
-    }
-
-    /// SSD of both chroma tiles against the source (0 at 4:0:0).
-    fn chroma_ssd(&self, at: &At<'_>, u: &[u8; 64], v: &[u8; 64]) -> u32 {
-        if self.mono {
-            return 0;
-        }
-        let cw = self.cw();
-        ssd(self.src_chroma(at, 0), cw, u, 8, 8, 8) + ssd(self.src_chroma(at, 1), cw, v, 8, 8, 8)
     }
 
     /// Copy a trial's reconstruction into the picture.
@@ -652,6 +710,7 @@ impl Pic<'_> {
                 _ => SubPel::Satd,
             },
             mv_limit: self.mv_limit,
+            vis: (self.vis_w, self.vis_h),
         };
         let search = searcher(0);
         // Bits of ref_idx_l0 (te(v)).
@@ -680,7 +739,7 @@ impl Pic<'_> {
             let (mut ru, mut rv) = ([0u8; 64], [0u8; 64]);
             self.code_chroma(at, qc, &mut probe.mb, [&pu, &pv], false, [&mut ru, &mut rv]);
             let natural = probe.mb.info.cbp_luma == 0 && probe.mb.info.cbp_chroma == 0;
-            let d = ssd(self.src_luma(at), self.w, &py, 16, 16, 16) + self.chroma_ssd(at, &pu, &pv);
+            let d = self.mb_ssd(at, &py, &pu, &pv);
             t.y = py;
             t.u = pu;
             t.v = pv;
@@ -899,6 +958,32 @@ impl Pic<'_> {
             best,
             early: false,
             estimate: shapes[0].0,
+        }
+    }
+}
+
+/// Fill the part of the `n` x `n` source tile `t` outside its visible
+/// `vw` x `vh` corner (which already holds the source; `1 <= vw, vh`)
+/// with the prediction plus the residual of the nearest visible
+/// sample. The residual then continues flat across the picture edge:
+/// no step for the transform to spend coefficients on, and nothing to
+/// code for what the padding happens to hold.
+fn extend_residual(t: &mut [u8], pred: &[u8], n: usize, vw: usize, vh: usize) {
+    if vw >= n && vh >= n {
+        return;
+    }
+    let carry = |p: u8, edge_src: u8, edge_pred: u8| {
+        (i16::from(p) + i16::from(edge_src) - i16::from(edge_pred)).clamp(0, 255) as u8
+    };
+    for r in 0..vh {
+        let (es, ep) = (t[r * n + vw - 1], pred[r * n + vw - 1]);
+        for c in vw..n {
+            t[r * n + c] = carry(pred[r * n + c], es, ep);
+        }
+    }
+    for r in vh..n {
+        for c in 0..n {
+            t[r * n + c] = carry(pred[r * n + c], t[(vh - 1) * n + c], pred[(vh - 1) * n + c]);
         }
     }
 }

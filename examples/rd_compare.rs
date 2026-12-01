@@ -5,13 +5,15 @@
 // with a black-box decoder (`ffmpeg`), requires the two decodes to be
 // byte-identical, and measures PSNR against the source. With `--ref`
 // it also encodes the clip with a black-box encoder at the same QPs
-// (`ffmpeg -c:v libx264 -preset medium -threads 1 -bf 0 -g <gop> -qp N`)
+// (`ffmpeg -c:v libx264 -preset medium -threads 1 -bf <ref-bf> -g <gop> -qp N`,
+// or with `--ref-x264` the stand-alone binary: `x264 --preset medium
+// --threads 1 --bframes <ref-bf> --keyint <gop> --min-keyint <gop> --qp N`)
 // and reports, per QP, the size ratio at equal PSNR plus the
 // Bjontegaard delta-rate over the whole QP range.
 //
 // Usage:
 //   rd_compare <clip.yuv> <width> <height> [--qps 16,20,24,28,32,36]
-//              [--gop 24] [--fps 24] [--ref] [--work <dir>]
+//              [--gop 24] [--fps 24] [--ref | --ref-x264] [--ref-bf N] [--work <dir>]
 //              [--threads N] [key=value ...]
 //
 // `key=value` pairs are encoder options (`cabac=true`, `effort=2`, ...).
@@ -20,8 +22,11 @@
 // sample counts (4:1:1 for 4:2:0), which is what the black-box tool's
 // own `psnr` filter reports as its average.
 //
+// Luma SSIM (8x8 windows every 4 samples, mean over the clip) is
+// reported as `−10·log10(1 − SSIM)`.
+//
 // Output: one line per QP
-//   qp bytes psnr_y psnr_u psnr_v psnr_avg sec_per_frame [ref_bytes ref_avg ratio]
+//   qp bytes psnr_y psnr_u psnr_v psnr_avg ssim_db sec_per_frame [ref: same columns | ratio]
 // then the BD-rate line. External tools are only needed for the
 // cross-decode check and `--ref`; with `--no-tools` the harness runs
 // tool-free (own decoder only).
@@ -42,6 +47,11 @@ struct Args {
     gop: u32,
     fps: u32,
     reference: bool,
+    /// Reference encoder run as the stand-alone `x264` binary instead
+    /// of through `ffmpeg`.
+    ref_x264: bool,
+    /// B pictures of the reference encoder.
+    ref_bf: u32,
     tools: bool,
     work: PathBuf,
     threads: usize,
@@ -62,6 +72,8 @@ fn parse_args() -> Args {
         gop: 24,
         fps: 24,
         reference: false,
+        ref_x264: false,
+        ref_bf: 0,
         tools: true,
         work: std::env::temp_dir(),
         threads: 1,
@@ -80,6 +92,11 @@ fn parse_args() -> Args {
             "--gop" => a.gop = it.next().expect("--gop N").parse().expect("gop"),
             "--fps" => a.fps = it.next().expect("--fps N").parse().expect("fps"),
             "--ref" => a.reference = true,
+            "--ref-x264" => {
+                a.reference = true;
+                a.ref_x264 = true;
+            }
+            "--ref-bf" => a.ref_bf = it.next().expect("--ref-bf N").parse().expect("bf"),
             "--no-tools" => a.tools = false,
             "--work" => a.work = PathBuf::from(it.next().expect("--work dir")),
             "--threads" => a.threads = it.next().expect("--threads N").parse().expect("threads"),
@@ -184,13 +201,30 @@ fn decode_tool(stream_path: &Path, yuv_path: &Path) -> Vec<u8> {
 
 fn encode_reference(a: &Args, qp: u32, out: &Path) -> f64 {
     let t0 = Instant::now();
+    if a.ref_x264 {
+        run(Command::new("x264")
+            .args(["--quiet", "--input-res", &format!("{}x{}", a.w, a.h)])
+            .args(["--fps", &a.fps.to_string(), "--preset", "medium"])
+            .args(["--threads", "1", "--bframes", &a.ref_bf.to_string()])
+            .args([
+                "--keyint",
+                &a.gop.to_string(),
+                "--min-keyint",
+                &a.gop.to_string(),
+            ])
+            .args(["--qp", &qp.to_string(), "-o"])
+            .arg(out)
+            .arg(&a.clip));
+        return t0.elapsed().as_secs_f64();
+    }
     run(Command::new("ffmpeg")
         .args(["-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p"])
         .args(["-s", &format!("{}x{}", a.w, a.h), "-r", &a.fps.to_string()])
         .arg("-i")
         .arg(&a.clip)
         .args(["-c:v", "libx264", "-preset", "medium", "-threads", "1"])
-        .args(["-bf", "0", "-g", &a.gop.to_string(), "-qp", &qp.to_string()])
+        .args(["-bf", &a.ref_bf.to_string(), "-g", &a.gop.to_string()])
+        .args(["-qp", &qp.to_string()])
         .args(["-f", "h264"])
         .arg(out));
     t0.elapsed().as_secs_f64()
@@ -230,6 +264,55 @@ fn psnr(src: &[u8], dec: &[u8], w: usize, h: usize) -> [f64; 4] {
         db(sse[2] as f64, n_y / 4.0),
         db((sse[0] + sse[1] + sse[2]) as f64, n_y * 1.5),
     ]
+}
+
+/// Mean structural similarity of the luma planes of `dec` against
+/// `src`: 8x8 windows every 4 samples, uniform weights, the usual
+/// constants `C1 = (0.01·255)²`, `C2 = (0.03·255)²`; the mean over all
+/// windows of all frames.
+fn ssim_luma(src: &[u8], dec: &[u8], w: usize, h: usize) -> f64 {
+    let frame_len = w * h * 3 / 2;
+    let frames = src.len().min(dec.len()) / frame_len;
+    let (c1, c2) = (6.5025f64, 58.5225f64);
+    let (mut sum, mut n) = (0f64, 0u64);
+    for f in 0..frames {
+        let s = &src[f * frame_len..][..w * h];
+        let d = &dec[f * frame_len..][..w * h];
+        let mut y = 0;
+        while y + 8 <= h {
+            let mut x = 0;
+            while x + 8 <= w {
+                let (mut sa, mut sb, mut saa, mut sbb, mut sab) = (0u32, 0u32, 0u32, 0u32, 0u32);
+                for r in 0..8 {
+                    let a = &s[(y + r) * w + x..][..8];
+                    let b = &d[(y + r) * w + x..][..8];
+                    for c in 0..8 {
+                        let (p, q) = (u32::from(a[c]), u32::from(b[c]));
+                        sa += p;
+                        sb += q;
+                        saa += p * p;
+                        sbb += q * q;
+                        sab += p * q;
+                    }
+                }
+                let (ma, mb) = (f64::from(sa) / 64.0, f64::from(sb) / 64.0);
+                let va = f64::from(saa) / 64.0 - ma * ma;
+                let vb = f64::from(sbb) / 64.0 - mb * mb;
+                let cov = f64::from(sab) / 64.0 - ma * mb;
+                sum += ((2.0 * ma * mb + c1) * (2.0 * cov + c2))
+                    / ((ma * ma + mb * mb + c1) * (va + vb + c2));
+                n += 1;
+                x += 4;
+            }
+            y += 4;
+        }
+    }
+    sum / n.max(1) as f64
+}
+
+/// SSIM on a decibel scale: `−10·log10(1 − ssim)`.
+fn ssim_db(ssim: f64) -> f64 {
+    -10.0 * (1.0 - ssim).max(1e-10).log10()
 }
 
 /// Least-squares cubic `y = c0 + c1 x + c2 x^2 + c3 x^3` (falls back
@@ -328,6 +411,8 @@ fn main() {
     let tag: String = a.options.iter().map(|(k, v)| format!("_{k}{v}")).collect();
     let mut ours = Vec::new();
     let mut anchor = Vec::new();
+    let mut ours_ssim = Vec::new();
+    let mut anchor_ssim = Vec::new();
     let mut rows = Vec::new();
     for &qp in &a.qps {
         let (stream, secs) = encode_ours(&a, &src, qp);
@@ -349,14 +434,17 @@ fn main() {
             let _ = std::fs::remove_file(a.work.join(format!("{stem}{tag}_q{qp}.dec.yuv")));
         }
         let p = psnr(&src, &own, a.w, a.h);
+        let sdb = ssim_db(ssim_luma(&src, &own, a.w, a.h));
         ours.push((stream.len() as f64, p[3]));
+        ours_ssim.push((stream.len() as f64, sdb));
         let mut row = format!(
-            "{qp:2} {:8} {:6.2} {:6.2} {:6.2} {:6.2} {:.4}",
+            "{qp:2} {:8} {:6.2} {:6.2} {:6.2} {:6.2} {:6.2} {:.4}",
             stream.len(),
             p[0],
             p[1],
             p[2],
             p[3],
+            sdb,
             secs / frames as f64
         );
         if a.reference {
@@ -366,13 +454,16 @@ fn main() {
             let _ = std::fs::remove_file(a.work.join(format!("{stem}{tag}_ref_q{qp}.dec.yuv")));
             let rb = std::fs::metadata(&rp).expect("stat").len();
             let rpsnr = psnr(&src, &rdec, a.w, a.h);
+            let rsdb = ssim_db(ssim_luma(&src, &rdec, a.w, a.h));
             anchor.push((rb as f64, rpsnr[3]));
+            anchor_ssim.push((rb as f64, rsdb));
             row.push_str(&format!(
-                " | {rb:8} {:6.2} {:6.2} {:6.2} {:6.2} {:.4}",
+                " | {rb:8} {:6.2} {:6.2} {:6.2} {:6.2} {:6.2} {:.4}",
                 rpsnr[0],
                 rpsnr[1],
                 rpsnr[2],
                 rpsnr[3],
+                rsdb,
                 rsecs / frames as f64
             ));
         }
@@ -385,7 +476,9 @@ fn main() {
         a.gop,
         tag.trim_start_matches('_')
     );
-    println!("# qp bytes Y U V avg s/frame [| ref_bytes Y U V avg s/frame(incl. process start)]");
+    println!(
+        "# qp bytes Y U V avg ssim_dB s/frame [| ref_bytes Y U V avg ssim_dB s/frame(incl. process start)]"
+    );
     for (i, row) in rows.iter().enumerate() {
         if a.reference {
             let eq = bytes_at_psnr(&anchor, ours[i].1);
@@ -395,6 +488,10 @@ fn main() {
         }
     }
     if a.reference {
+        println!(
+            "BD-rate (luma SSIM dB) vs reference: {:+.1} %",
+            bd_rate(&anchor_ssim, &ours_ssim)
+        );
         println!("BD-rate vs reference: {:+.1} %", bd_rate(&anchor, &ours));
     }
 }

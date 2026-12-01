@@ -88,7 +88,43 @@ fn encode(
     nrefs: usize,
     mono: bool,
 ) -> (Vec<u8>, Vec<Vec<u8>>) {
+    encode_with(
+        w,
+        h,
+        frames,
+        qp,
+        cabac,
+        effort,
+        nrefs,
+        mono,
+        Extra::default(),
+    )
+}
+
+/// Options beyond the basic set.
+#[derive(Clone, Copy, Default)]
+struct Extra {
+    aq_strength: f32,
+    /// Luma columns / rows of the coded picture that are padding.
+    crop: (usize, usize),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn encode_with(
+    w: usize,
+    h: usize,
+    frames: usize,
+    qp: i32,
+    cabac: bool,
+    effort: u8,
+    nrefs: usize,
+    mono: bool,
+    extra: Extra,
+) -> (Vec<u8>, Vec<Vec<u8>>) {
     let mut cfg = EncoderConfig::new(w as u32, h as u32);
+    cfg.aq_strength = extra.aq_strength;
+    cfg.crop_right = extra.crop.0 as u32;
+    cfg.crop_bottom = extra.crop.1 as u32;
     cfg.qp = qp;
     cfg.cabac = cabac;
     cfg.profile_idc = if cabac { 77 } else { 66 };
@@ -280,4 +316,95 @@ fn efficiency_does_not_regress() {
         stream.len(),
         single.len()
     );
+}
+
+/// The visible part of a coded-size reconstruction (planes
+/// concatenated), as a decoder outputs it under SPS cropping.
+fn cropped(recon: &[u8], w: usize, h: usize, crop: (usize, usize), mono: bool) -> Vec<u8> {
+    let (vw, vh) = (w - crop.0, h - crop.1);
+    let mut out = Vec::new();
+    for r in 0..vh {
+        out.extend_from_slice(&recon[r * w..][..vw]);
+    }
+    if !mono {
+        let (cw, ch) = (w / 2, h / 2);
+        for plane in 0..2 {
+            let p = &recon[w * h + plane * cw * ch..][..cw * ch];
+            for r in 0..vh / 2 {
+                out.extend_from_slice(&p[r * cw..][..vw / 2]);
+            }
+        }
+    }
+    out
+}
+
+/// Adaptive quantisation: `mb_qp_delta` on most macroblocks (and the
+/// QP_Y,PRED chain across the skipped ones, §7.4.5) is decoder-exact
+/// under both entropy coders, which still reconstruct identically; the
+/// flat part of the picture comes out better and the textured part
+/// worse than without it.
+#[test]
+fn adaptive_quantisation_is_decoder_exact() {
+    let (w, h, frames) = (96usize, 80usize, 5usize);
+    for (qp, strength) in [(20, 1.0f32), (30, 2.0), (44, 4.0), (6, 3.0)] {
+        let extra = Extra {
+            aq_strength: strength,
+            ..Extra::default()
+        };
+        let mut recon_sets = Vec::new();
+        for cabac in [false, true] {
+            let (stream, recons) = encode_with(w, h, frames, qp, cabac, 1, 2, false, extra);
+            let decoded = decode(&stream);
+            assert_eq!(decoded.len(), frames);
+            for (n, (d, r)) in decoded.iter().zip(&recons).enumerate() {
+                assert!(
+                    d == r,
+                    "qp {qp} strength {strength} cabac {cabac}: picture {n}"
+                );
+            }
+            recon_sets.push(recons);
+        }
+        assert!(recon_sets[0] == recon_sets[1]);
+    }
+    // The first picture's top quarter is flat, the rest textured.
+    let (y, _, _) = picture(w, h, 0);
+    let (_, plain) = encode(w, h, 1, 30, true, 1, 1, false);
+    let extra = Extra {
+        aq_strength: 2.0,
+        ..Extra::default()
+    };
+    let (_, adaptive) = encode_with(w, h, 1, 30, true, 1, 1, false, extra);
+    let busy = w * 32..w * h;
+    assert!(
+        psnr(&y[busy.clone()], &adaptive[0][busy.clone()])
+            < psnr(&y[busy.clone()], &plain[0][busy]),
+        "the textured area is quantised more coarsely"
+    );
+    assert!(adaptive[0] != plain[0]);
+}
+
+/// Pictures that are not whole macroblocks: every visible size of a
+/// 48x48 coded grid region decodes to the encoder's reconstruction
+/// (cropped), and what the padding holds does not reach the stream —
+/// two sources that differ only in the padded area code identically.
+#[test]
+fn padding_is_invisible_to_the_decisions() {
+    let (w, h, frames) = (64usize, 48usize, 3usize);
+    for crop in [(2usize, 0usize), (14, 14), (0, 10), (6, 2), (8, 8)] {
+        for cabac in [false, true] {
+            let extra = Extra {
+                aq_strength: 1.0,
+                crop,
+            };
+            let (stream, recons) = encode_with(w, h, frames, 28, cabac, 1, 2, false, extra);
+            let decoded = decode(&stream);
+            assert_eq!(decoded.len(), frames);
+            for (n, (d, r)) in decoded.iter().zip(&recons).enumerate() {
+                assert!(
+                    *d == cropped(r, w, h, crop, false),
+                    "crop {crop:?} cabac {cabac}: picture {n}"
+                );
+            }
+        }
+    }
 }

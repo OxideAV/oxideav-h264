@@ -4284,6 +4284,7 @@ impl Encoder {
             partition_mvs,
             i8x8_mb_count,
             pred_weight_table: None,
+            skipped_mb_count: 0,
         }
     }
 

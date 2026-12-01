@@ -68,6 +68,7 @@ pub mod pad;
 pub(crate) mod plan;
 #[doc(hidden)] // internal — exposed for tests/fuzz; not part of the stable API
 pub mod pps;
+pub(crate) mod quality;
 pub mod rate_control;
 #[doc(hidden)] // internal — exposed for tests/fuzz; not part of the stable API
 pub mod rdo;
@@ -739,9 +740,23 @@ pub struct EncoderConfig {
     /// partition candidates, every Intra_16x16 mode fully coded).
     /// Values above 2 are treated as 2.
     pub effort: u8,
+    /// Adaptive quantisation strength of the shared mode-decision core
+    /// (`encoder::uni`): each macroblock's QP is offset by `strength`
+    /// per doubling of its luma variance relative to the picture
+    /// (finer on flat areas, coarser on texture; `mb_qp_delta`,
+    /// §7.4.5). `0.0` (default) codes every macroblock at the picture
+    /// QP.
+    pub aq_strength: f32,
 }
 
 impl EncoderConfig {
+    /// Set [`EncoderConfig::aq_strength`].
+    #[must_use]
+    pub fn with_aq_strength(mut self, v: f32) -> Self {
+        self.aq_strength = v;
+        self
+    }
+
     /// Set [`EncoderConfig::width`].
     #[must_use]
     pub fn with_width(mut self, v: u32) -> Self {
@@ -972,6 +987,7 @@ impl EncoderConfig {
             effort: 1,
             crop_right: 0,
             crop_bottom: 0,
+            aq_strength: 0.0,
         }
     }
 }
@@ -5052,6 +5068,9 @@ pub struct EncodedP {
     /// `luma.is_some()` means a non-identity fade weighting was
     /// elected.
     pub pred_weight_table: Option<ExplicitPredWeightTableL0>,
+    /// Round-497 — number of macroblocks coded as P_Skip (reported by
+    /// the shared mode-decision core; 0 from the other paths).
+    pub skipped_mb_count: u32,
 }
 
 impl EncodedP {
@@ -5082,6 +5101,7 @@ impl EncodedP {
             partition_mvs,
             i8x8_mb_count,
             pred_weight_table,
+            skipped_mb_count: 0,
         }
     }
 }
@@ -6959,6 +6979,7 @@ impl Encoder {
             partition_mvs,
             i8x8_mb_count,
             pred_weight_table: p_wp_table,
+            skipped_mb_count: 0,
         }
     }
 

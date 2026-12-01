@@ -75,6 +75,31 @@ impl Encoder {
     ) -> Coded {
         let (w, h) = (self.cfg.width as usize, self.cfg.height as usize);
         let (w_mbs, h_mbs) = (w / 16, h / 16);
+        // What the decisions treat as visible: the cropped picture,
+        // except that a last macroblock column / row showing fewer
+        // than 8 samples counts 8 (replicated ones included). The
+        // distortion of a macroblock is summed over its visible
+        // samples and weighed against whole bits; a sliver of one or
+        // two samples would otherwise never be worth a coefficient.
+        let counted = |coded: usize, crop: usize| {
+            let vis = coded - crop;
+            if (1..8).contains(&(vis % 16)) {
+                vis - vis % 16 + 8
+            } else {
+                vis
+            }
+        };
+        let (vis_w, vis_h) = (
+            counted(w, self.cfg.crop_right as usize),
+            counted(h, self.cfg.crop_bottom as usize),
+        );
+        // Per-macroblock quantiser offsets (adaptive quantisation).
+        let aq = (self.cfg.aq_strength > 0.0).then(|| {
+            super::adapt::offsets(
+                &super::adapt::activity(frame.y, w, h, vis_w, vis_h),
+                self.cfg.aq_strength,
+            )
+        });
         let mono = self.cfg.chroma_format_idc == 0;
         let sx = Syntax {
             is_p: !refs.is_empty(),
@@ -90,6 +115,8 @@ impl Encoder {
             w,
             h,
             w_mbs,
+            vis_w,
+            vis_h,
             rec_y: vec![0u8; w * h],
             rec_u: vec![0u8; chroma_len],
             rec_v: vec![0u8; chroma_len],
@@ -138,11 +165,19 @@ impl Encoder {
                     .clamp(frame_qp - 2, frame_qp + 6)
                     .clamp(0, 51);
             }
-            let q = Quant::new(want_qp);
-            let qc = Quant::new(qp_y_to_qp_c(want_qp, 0));
+            let row_q = (Quant::new(want_qp), Quant::new(qp_y_to_qp_c(want_qp, 0)));
             for mb_x in 0..w_mbs {
                 let i = mb_y * w_mbs + mb_x;
-                let mb = pic.analyse(&grid, mb_x, mb_y, &q, &qc, chain_qp, is_p);
+                // §7.4.5 — mb_qp_delta reaches −26..=25 from QP_Y,PRED.
+                let mb_q = aq.as_ref().and_then(|aq| {
+                    let chain = i32::from(chain_qp);
+                    let qp = (want_qp + i32::from(aq[i]))
+                        .clamp(0, 51)
+                        .clamp(chain - 26, chain + 25);
+                    (qp != want_qp).then(|| (Quant::new(qp), Quant::new(qp_y_to_qp_c(qp, 0))))
+                });
+                let (q, qc) = mb_q.as_ref().map_or((&row_q.0, &row_q.1), |p| (&p.0, &p.1));
+                let mb = pic.analyse(&grid, mb_x, mb_y, q, qc, chain_qp, is_p);
                 let nb = Nb::at(&grid, w_mbs, mb_x, mb_y);
                 let last = i + 1 == w_mbs * h_mbs;
                 match &mut cab {
@@ -355,7 +390,7 @@ impl Encoder {
             cabac_on,
             effort,
         );
-        EncodedP::new(
+        let mut out = EncodedP::new(
             build_nal_unit(2, NalUnitType::SliceNonIdr, &c.rbsp),
             c.rec_y,
             c.rec_u,
@@ -367,7 +402,9 @@ impl Encoder {
             partition_mvs(&c.grid),
             0,
             None,
-        )
+        );
+        out.skipped_mb_count = c.grid.iter().filter(|m| m.class == Class::Skip).count() as u32;
+        out
     }
 }
 

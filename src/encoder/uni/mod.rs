@@ -22,6 +22,7 @@
 // Block and plane indices address several parallel arrays at once.
 #![allow(clippy::needless_range_loop)]
 
+pub(crate) mod adapt;
 pub(crate) mod bits;
 pub(crate) mod cabac;
 pub(crate) mod cavlc;
