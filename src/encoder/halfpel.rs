@@ -303,15 +303,22 @@ impl HalfPel {
                     out[r * out_stride..][..w].copy_from_slice(&pa[r * self.stride..][..w]);
                 }
             }
-            Some(pb) => {
-                for r in 0..h {
-                    let a = &pa[r * self.stride..][..w];
-                    let b = &pb[r * self.stride..][..w];
-                    for ((o, &a), &b) in out[r * out_stride..][..w].iter_mut().zip(a).zip(b) {
-                        *o = ((u16::from(a) + u16::from(b) + 1) >> 1) as u8;
+            // The rounded mean of two planes, the row width fixed at
+            // compile time for the block widths that occur.
+            Some(pb) => match w {
+                16 => mean_rows::<16>(pa, pb, self.stride, h, out, out_stride),
+                8 => mean_rows::<8>(pa, pb, self.stride, h, out, out_stride),
+                4 => mean_rows::<4>(pa, pb, self.stride, h, out, out_stride),
+                _ => {
+                    for r in 0..h {
+                        let a = &pa[r * self.stride..][..w];
+                        let b = &pb[r * self.stride..][..w];
+                        for ((o, &a), &b) in out[r * out_stride..][..w].iter_mut().zip(a).zip(b) {
+                            *o = ((u16::from(a) + u16::from(b) + 1) >> 1) as u8;
+                        }
                     }
                 }
-            }
+            },
         }
     }
 
@@ -331,36 +338,39 @@ impl HalfPel {
     ) -> u32 {
         debug_assert!(self.covers(qx, qy, w, h));
         let (pa, pb) = self.sources(qx, qy);
-        let mut sad = 0u32;
-        match pb {
-            None => {
+        let src = &src[sy * src_stride + sx..];
+        // The row width is fixed at compile time for the widths that
+        // occur away from a cropped picture edge.
+        match w {
+            16 => sad_rows::<16>(src, src_stride, pa, pb, self.stride, h),
+            8 => sad_rows::<8>(src, src_stride, pa, pb, self.stride, h),
+            4 => sad_rows::<4>(src, src_stride, pa, pb, self.stride, h),
+            _ => {
+                let mut sad = 0u32;
                 for r in 0..h {
-                    let s = &src[(sy + r) * src_stride + sx..][..w];
+                    let s = &src[r * src_stride..][..w];
                     let a = &pa[r * self.stride..][..w];
-                    sad += s
-                        .iter()
-                        .zip(a)
-                        .map(|(&s, &a)| u32::from(s.abs_diff(a)))
-                        .sum::<u32>();
+                    sad += match pb {
+                        None => s
+                            .iter()
+                            .zip(a)
+                            .map(|(&s, &a)| u32::from(s.abs_diff(a)))
+                            .sum::<u32>(),
+                        Some(pb) => {
+                            let b = &pb[r * self.stride..][..w];
+                            s.iter()
+                                .zip(a.iter().zip(b))
+                                .map(|(&s, (&a, &b))| {
+                                    let p = ((u16::from(a) + u16::from(b) + 1) >> 1) as u8;
+                                    u32::from(s.abs_diff(p))
+                                })
+                                .sum::<u32>()
+                        }
+                    };
                 }
-            }
-            Some(pb) => {
-                for r in 0..h {
-                    let s = &src[(sy + r) * src_stride + sx..][..w];
-                    let a = &pa[r * self.stride..][..w];
-                    let b = &pb[r * self.stride..][..w];
-                    sad += s
-                        .iter()
-                        .zip(a.iter().zip(b))
-                        .map(|(&s, (&a, &b))| {
-                            let p = ((u16::from(a) + u16::from(b) + 1) >> 1) as u8;
-                            u32::from(s.abs_diff(p))
-                        })
-                        .sum::<u32>();
-                }
+                sad
             }
         }
-        sad
     }
 
     fn plane(&self, s: Src) -> &[u8] {
@@ -434,6 +444,63 @@ impl HalfPel {
         }
         Some(sad)
     }
+}
+
+/// `out = (a + b + 1) >> 1` over `h` rows of `W` samples.
+#[inline(always)]
+fn mean_rows<const W: usize>(
+    pa: &[u8],
+    pb: &[u8],
+    stride: usize,
+    h: usize,
+    out: &mut [u8],
+    out_stride: usize,
+) {
+    for r in 0..h {
+        let a: &[u8; W] = pa[r * stride..].first_chunk().expect("row in plane");
+        let b: &[u8; W] = pb[r * stride..].first_chunk().expect("row in plane");
+        let o: &mut [u8; W] = out[r * out_stride..]
+            .first_chunk_mut()
+            .expect("row in tile");
+        for c in 0..W {
+            o[c] = ((u16::from(a[c]) + u16::from(b[c]) + 1) >> 1) as u8;
+        }
+    }
+}
+
+/// SAD of `h` rows of `W` samples: the source against one plane, or
+/// against the rounded mean of two (§8.4.2.2.1 quarter positions).
+#[inline(always)]
+fn sad_rows<const W: usize>(
+    src: &[u8],
+    src_stride: usize,
+    pa: &[u8],
+    pb: Option<&[u8]>,
+    stride: usize,
+    h: usize,
+) -> u32 {
+    let mut sad = 0u32;
+    for r in 0..h {
+        let s: &[u8; W] = src[r * src_stride..].first_chunk().expect("row in plane");
+        let a: &[u8; W] = pa[r * stride..].first_chunk().expect("row in plane");
+        let mut row = 0u16;
+        match pb {
+            None => {
+                for c in 0..W {
+                    row += u16::from(s[c].abs_diff(a[c]));
+                }
+            }
+            Some(pb) => {
+                let b: &[u8; W] = pb[r * stride..].first_chunk().expect("row in plane");
+                for c in 0..W {
+                    let p = ((u16::from(a[c]) + u16::from(b[c]) + 1) >> 1) as u8;
+                    row += u16::from(s[c].abs_diff(p));
+                }
+            }
+        }
+        sad += u32::from(row);
+    }
+    sad
 }
 
 #[cfg(test)]

@@ -181,10 +181,9 @@ pub(crate) fn hadamard4(x: &[i32; 16]) -> [i32; 16] {
 /// Sum of absolute Hadamard-transformed differences of a `w` x `h`
 /// block (multiples of 4, `w` at most 16), halved to the SAD scale.
 ///
-/// Four rows at a time: the horizontal butterflies run on each group
-/// of four differences, the vertical ones column-wise over a
-/// fixed-width row (columns past `w` hold zeros), which the compiler
-/// vectorises.
+/// Four rows at a time, the row width fixed at compile time for the
+/// three widths that occur, so that the differences and both
+/// butterfly passes run on whole rows.
 pub(crate) fn satd(
     src: &[u8],
     src_stride: usize,
@@ -196,38 +195,59 @@ pub(crate) fn satd(
     debug_assert!(w <= 16 && w.is_multiple_of(4) && h.is_multiple_of(4));
     let mut sum = 0u32;
     for by in (0..h).step_by(4) {
-        let mut t = [[0i16; 16]; 4];
-        for (r, row) in t.iter_mut().enumerate() {
-            let s = &src[(by + r) * src_stride..][..w];
-            let p = &pred[(by + r) * pred_stride..][..w];
-            for (g, out) in row
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .take(w / 4)
-                .enumerate()
-            {
-                let d = |i: usize| i16::from(s[4 * g + i]) - i16::from(p[4 * g + i]);
-                let (a, b, c, e) = (d(0), d(1), d(2), d(3));
-                let (s0, s1, d0, d1) = (a + e, b + c, a - e, b - c);
-                out[0] = s0 + s1;
-                out[1] = d0 + d1;
-                out[2] = s0 - s1;
-                out[3] = d0 - d1;
-            }
+        let s = &src[by * src_stride..];
+        let p = &pred[by * pred_stride..];
+        sum += match w {
+            16 => satd_rows::<16>(s, src_stride, p, pred_stride),
+            8 => satd_rows::<8>(s, src_stride, p, pred_stride),
+            4 => satd_rows::<4>(s, src_stride, p, pred_stride),
+            _ => satd_rows::<12>(s, src_stride, p, pred_stride),
+        };
+    }
+    sum.div_ceil(2)
+}
+
+/// Un-halved SATD of the `W` x 4 strip at the start of two planes.
+#[inline(always)]
+fn satd_rows<const W: usize>(
+    src: &[u8],
+    src_stride: usize,
+    pred: &[u8],
+    pred_stride: usize,
+) -> u32 {
+    // Differences.
+    let mut d = [[0i16; W]; 4];
+    for (r, row) in d.iter_mut().enumerate() {
+        let s: &[u8; W] = src[r * src_stride..].first_chunk().expect("row in plane");
+        let p: &[u8; W] = pred[r * pred_stride..].first_chunk().expect("row in plane");
+        for c in 0..W {
+            row[c] = i16::from(s[c]) - i16::from(p[c]);
         }
-        let mut acc = [0u16; 16];
-        for c in 0..16 {
-            let (a, b, cc, e) = (t[0][c], t[1][c], t[2][c], t[3][c]);
-            let (s0, s1, d0, d1) = (a + e, b + cc, a - e, b - cc);
-            acc[c] = (s0 + s1).unsigned_abs()
+    }
+    // Vertical butterflies, column-wise over whole rows.
+    let mut v = [[0i16; W]; 4];
+    for c in 0..W {
+        let (a, b, cc, e) = (d[0][c], d[1][c], d[2][c], d[3][c]);
+        let (s0, s1, d0, d1) = (a + e, b + cc, a - e, b - cc);
+        v[0][c] = s0 + s1;
+        v[1][c] = d0 + d1;
+        v[2][c] = s0 - s1;
+        v[3][c] = d0 - d1;
+    }
+    // Horizontal butterflies inside each group of four columns.
+    let mut sum = 0u32;
+    for row in &v {
+        let mut acc = 0u16;
+        for g in row.as_chunks::<4>().0 {
+            let (s0, s1, d0, d1) = (g[0] + g[3], g[1] + g[2], g[0] - g[3], g[1] - g[2]);
+            acc += (s0 + s1).unsigned_abs()
                 + (d0 + d1).unsigned_abs()
                 + (s0 - s1).unsigned_abs()
                 + (d0 - d1).unsigned_abs();
         }
-        sum += acc.iter().map(|&v| u32::from(v)).sum::<u32>();
+        sum += u32::from(acc);
     }
-    sum.div_ceil(2)
+    sum
 }
 
 /// SATD of one 4x4 block against a 4-wide prediction tile.
