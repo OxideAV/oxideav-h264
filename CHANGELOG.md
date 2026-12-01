@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.13](https://github.com/OxideAV/oxideav-h264/compare/v0.1.12...v0.1.13) - 2026-12-01
+
+### Other
+
+- Quality mode: first IDR two finer than the level; README and CHANGELOG for the round
+- Shared core: macroblock rows analysed as a wavefront on the worker budget
+- Shared core speed: SATD, SAD and averaged prediction on fixed-width rows
+- 8x8 transform and Intra_8x8 in the shared mode-decision core (High profile on the session path)
+- B pictures in the shared mode-decision core; frame_num of non-reference pictures
+- quality-targeted rate mode (rc=crf), adaptive quantisation, visible-area decisions
+- measurement method wording
+- README / CHANGELOG: encoder efficiency section (method, BD-rate, issue #30 cells, speed)
+- :resid::satd: is_multiple_of / as_chunks_mut (clippy)
+- Shared core: exact sub-sample start vectors, zero-residual alternative, faster SATD; IDR advantage under rate control
+- one mode-decision core for I/P pictures, two entropy writers
+- CABAC intra chroma mode: compare against the right source block; rd_compare harness
+- Merge master into high10-weighted-offsets (CHANGELOG: keep both entries)
+- read 16-bit samples through as_chunks (clippy chunks_exact_to_as_chunks)
+- Merge branch 'master' into silent-skipped-slices
+- Count skipped slices without printing them to stderr
+- Scale explicit weighted-prediction offsets by bit depth
+- Take a new picture size only at an IDR picture
+- P_8x8 in CABAC P pictures; B deblock motion record; p_8x8 option
+- encoder speed: half-sample planes per reference, one integer walk per macroblock
+- Intra_16x16 inside CAVLC P / B pictures at 4:0:0, 4:2:2 and 4:4:4
+- P_8x8 in CAVLC P pictures at 4:0:0, 4:2:2 and 4:4:4
+- encoder threading: motion search ahead of the macroblock loop, B pictures side by side
+- name the 4:2:0-only P modes behind the 4:0:0 inter size gap
+- encoder speed: reference windows instead of whole-plane widening, row SAD
+- :deep: Intra_8x8 at 8..=14 bit, I_NxN inside P pictures
+- 8x8 quantiser carries the basis-row norms; 4:4:4 CABAC P flag order
+- frame cropping for any picture size, 4:0:0 for grey input
+- clippy 1.100: iterate instead of range-indexing, drop a duplicated allow
+
 ### Added
 
 - **Quality-targeted rate mode** — `rc=crf` with a `crf` option
