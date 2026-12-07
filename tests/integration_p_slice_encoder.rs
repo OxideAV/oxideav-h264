@@ -16,6 +16,7 @@
 //! Round-16 scope: integer-pel single-MV P_L0_16x16 + P_Skip only.
 //! No half-pel, no 4MV, no B-slices, no intra fallback — those are
 //! later rounds.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};
@@ -83,20 +84,8 @@ fn psnr(orig: &[u8], recon: &[u8]) -> f64 {
 fn round16_p_slice_self_roundtrip_matches_local_recon() {
     let (y0, u0, v0) = make_idr_64x64();
     let (y1, u1, v1) = make_p_64x64_shift_right_4();
-    let f0 = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
+    let f0 = YuvFrame::new(64, 64, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(64, 64, &y1, &u1, &v1);
     let cfg = EncoderConfig::new(64, 64);
     let enc = Encoder::new(cfg);
     let idr = enc.encode_idr(&f0);
@@ -191,13 +180,7 @@ fn round16_p_slice_static_picture_uses_skips() {
     // When P-frame == IDR (no motion, no residual), every MB should be
     // P_Skip — the slice payload should be tiny.
     let (y0, u0, v0) = make_idr_64x64();
-    let f0 = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
+    let f0 = YuvFrame::new(64, 64, &y0, &u0, &v0);
     let cfg = EncoderConfig::new(64, 64);
     let enc = Encoder::new(cfg);
     let idr = enc.encode_idr(&f0);
@@ -264,20 +247,8 @@ fn round16_ffmpeg_decode_p_sequence_matches() {
     }
     let (y0, u0, v0) = make_idr_64x64();
     let (y1, u1, v1) = make_p_64x64_shift_right_4();
-    let f0 = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
+    let f0 = YuvFrame::new(64, 64, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(64, 64, &y1, &u1, &v1);
     let cfg = EncoderConfig::new(64, 64);
     let enc = Encoder::new(cfg);
     let idr = enc.encode_idr(&f0);

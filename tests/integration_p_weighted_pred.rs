@@ -17,6 +17,7 @@
 //!     encoder recon and byte-exactly in the black-box reference
 //!     decoder (P_Skip, P_L0_16x16, P_8x8 and Intra_16x16 fallback all
 //!     take the weighted predictor).
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};
@@ -59,13 +60,7 @@ fn fade(base: &(Vec<u8>, Vec<u8>, Vec<u8>), a: f64, b: f64) -> (Vec<u8>, Vec<u8>
 }
 
 fn mk(f: &(Vec<u8>, Vec<u8>, Vec<u8>)) -> YuvFrame<'_> {
-    YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &f.0,
-        u: &f.1,
-        v: &f.2,
-    }
+    YuvFrame::new(W as u32, H as u32, &f.0, &f.1, &f.2)
 }
 
 fn psnr(orig: &[u8], recon: &[u8]) -> f64 {

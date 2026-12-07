@@ -40,6 +40,7 @@
 //! §7.3.5 / §7.3.5.2 syntax (sub_mb_pred() with per-cell ref_idx_lX +
 //! mvd_lX gating), §8.4.1.2.2 spatial direct steps 4-7, §8.4.2.3.1
 //! eq. 8-273 (default weighted bipred).
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};
@@ -138,27 +139,9 @@ fn round25_b_8x8_mixed_self_roundtrip_matches_local_recon() {
     let (y1, u1, v1) = make_p(&y0);
     let (y2, u2, v2) = make_b(&y1);
 
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
-    let f2 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y2,
-        u: &u2,
-        v: &v2,
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W as u32, H as u32, &y1, &u1, &v1);
+    let f2 = YuvFrame::new(W as u32, H as u32, &y2, &u2, &v2);
 
     let idr = enc.encode_idr(&f0);
     let p = enc.encode_p(&f1, &EncodedFrameRef::from(&idr), 1, 4);
@@ -249,27 +232,9 @@ fn round25_b_8x8_mixed_ffmpeg_interop() {
     let (y1, u1, v1) = make_p(&y0);
     let (y2, u2, v2) = make_b(&y1);
 
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
-    let f2 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y2,
-        u: &u2,
-        v: &v2,
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W as u32, H as u32, &y1, &u1, &v1);
+    let f2 = YuvFrame::new(W as u32, H as u32, &y2, &u2, &v2);
 
     let idr = enc.encode_idr(&f0);
     let p = enc.encode_p(&f1, &EncodedFrameRef::from(&idr), 1, 4);
@@ -371,27 +336,9 @@ fn round25_b_8x8_mixed_path_exercised_on_per_cell_motion() {
     let (y1, u1, v1) = make_p(&y0);
     let (y2, u2, v2) = make_b(&y1);
 
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
-    let f2 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y2,
-        u: &u2,
-        v: &v2,
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W as u32, H as u32, &y1, &u1, &v1);
+    let f2 = YuvFrame::new(W as u32, H as u32, &y2, &u2, &v2);
 
     let idr = enc.encode_idr(&f0);
     let p = enc.encode_p(&f1, &EncodedFrameRef::from(&idr), 1, 4);

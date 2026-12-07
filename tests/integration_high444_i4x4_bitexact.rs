@@ -21,6 +21,7 @@
 //! No external decoder source is consulted; the expected YUV is an
 //! opaque byte vector staged in the private docs repo as a clean-room
 //! conformance fixture.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase, VideoFrame};

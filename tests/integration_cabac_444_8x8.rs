@@ -12,6 +12,7 @@
 //!    terms.
 //!  * Bit-exact self-roundtrip AND bit-exact black-box reference
 //!    decoder interop.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase, VideoFrame};
@@ -53,13 +54,7 @@ fn make_source_444() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 
 fn encode_cabac_444_8x8() -> oxideav_h264::encoder::EncodedIdr {
     let (y, u, v) = make_source_444();
-    let frame = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(W as u32, H as u32, &y, &u, &v);
     let cfg = EncoderConfig::new(W as u32, H as u32)
         .with_cabac(true)
         .with_profile_idc(244)

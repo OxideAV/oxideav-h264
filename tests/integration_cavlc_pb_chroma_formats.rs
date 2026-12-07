@@ -18,6 +18,7 @@
 //!
 //! Gates per shape: CAVLC IDR+P GOP bit-exact self-roundtrip on every
 //! plane AND byte-exact black-box reference-decoder cross-decode.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase, VideoFrame};
@@ -93,20 +94,8 @@ struct Gop {
 fn encode_gop(fmt: u32, transform_8x8: bool) -> Gop {
     let (y0, u0, v0) = make_frame0(fmt);
     let (y1, u1, v1) = make_frame_p(fmt);
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W as u32, H as u32, &y1, &u1, &v1);
     let cfg = EncoderConfig::new(W as u32, H as u32)
         .with_chroma_format_idc(fmt)
         .with_profile_idc(match fmt {
@@ -311,27 +300,9 @@ fn encode_gop_b(fmt: u32, transform_8x8: bool) -> GopB {
     let (y0, u0, v0) = make_frame0(fmt);
     let (y2, u2, v2) = make_frame_p(fmt);
     let (y1, u1, v1) = make_frame_b(fmt);
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
-    let f2 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y2,
-        u: &u2,
-        v: &v2,
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W as u32, H as u32, &y1, &u1, &v1);
+    let f2 = YuvFrame::new(W as u32, H as u32, &y2, &u2, &v2);
     let cfg = EncoderConfig::new(W as u32, H as u32)
         .with_chroma_format_idc(fmt)
         .with_profile_idc(match fmt {
@@ -498,13 +469,7 @@ fn cavlc_b_skip_all_formats() {
         let y0 = vec![120u8; W * H];
         let u0 = vec![90u8; cw * ch];
         let v0 = vec![160u8; cw * ch];
-        let f0 = YuvFrame {
-            width: W as u32,
-            height: H as u32,
-            y: &y0,
-            u: &u0,
-            v: &v0,
-        };
+        let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
         let cfg = EncoderConfig::new(W as u32, H as u32)
             .with_chroma_format_idc(fmt)
             .with_profile_idc(match fmt {
@@ -631,27 +596,9 @@ fn partition_fixture(fmt: u32, vertical_split: bool) -> GopB {
             };
         }
     }
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
-    let f2 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y2,
-        u: &u2,
-        v: &v2,
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W as u32, H as u32, &y1, &u1, &v1);
+    let f2 = YuvFrame::new(W as u32, H as u32, &y2, &u2, &v2);
     let cfg = EncoderConfig::new(W as u32, H as u32)
         .with_chroma_format_idc(fmt)
         .with_profile_idc(match fmt {
@@ -713,13 +660,7 @@ fn cavlc_p_skip_all_formats() {
         let y0 = vec![120u8; W * H];
         let u0 = vec![90u8; cw * ch];
         let v0 = vec![160u8; cw * ch];
-        let f0 = YuvFrame {
-            width: W as u32,
-            height: H as u32,
-            y: &y0,
-            u: &u0,
-            v: &v0,
-        };
+        let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
         let cfg = EncoderConfig::new(W as u32, H as u32)
             .with_chroma_format_idc(fmt)
             .with_profile_idc(match fmt {

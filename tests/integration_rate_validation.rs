@@ -15,6 +15,7 @@
 //!
 //! The measured numbers print with `--nocapture` and feed the crate
 //! README's rate-control section.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase, VideoFrame};

@@ -13,6 +13,7 @@
 //!
 //! The 4:2:0 paths and the P/B-slice paths are out of scope for this
 //! round and are not exercised here.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};
@@ -63,13 +64,7 @@ fn psnr(mse: f64) -> f64 {
 #[test]
 fn round27_422_encode_decode_self_roundtrip_matches_local_recon() {
     let (y, u, v) = make_testsrc_422_64x64();
-    let frame = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(64, 64, &y, &u, &v);
     let mut cfg = EncoderConfig::new(64, 64);
     cfg.profile_idc = 122; // High 4:2:2 — required for chroma_format_idc=2.
     cfg.chroma_format_idc = 2;
@@ -147,13 +142,7 @@ fn round27_422_ffmpeg_decode_matches_encoder_recon() {
         return;
     }
     let (y, u, v) = make_testsrc_422_64x64();
-    let frame = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(64, 64, &y, &u, &v);
     let mut cfg = EncoderConfig::new(64, 64);
     cfg.profile_idc = 122;
     cfg.chroma_format_idc = 2;

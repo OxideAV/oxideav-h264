@@ -19,6 +19,7 @@
 //! Acceptance: bit-equivalent (≤ 1 LSB) decoder roundtrip on the B-frame
 //! local recon, hard-asserted ffmpeg cross-decode (max diff 0), and
 //! PSNR_Y ≥ 38 dB.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};
@@ -98,27 +99,9 @@ fn task475_b_8x8_mixed_cabac_self_roundtrip_matches_local_recon() {
     let (y1, u1, v1) = make_p(&y0);
     let (y2, u2, v2) = make_b(&y1);
 
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
-    let f2 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y2,
-        u: &u2,
-        v: &v2,
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W as u32, H as u32, &y1, &u1, &v1);
+    let f2 = YuvFrame::new(W as u32, H as u32, &y2, &u2, &v2);
 
     let idr = enc.encode_idr_cabac(&f0);
     let p = enc.encode_p_cabac(&f1, &EncodedFrameRef::from(&idr), 1, 4);
@@ -210,27 +193,9 @@ fn task475_b_8x8_mixed_cabac_ffmpeg_interop() {
     let (y1, u1, v1) = make_p(&y0);
     let (y2, u2, v2) = make_b(&y1);
 
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
-    let f2 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y2,
-        u: &u2,
-        v: &v2,
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W as u32, H as u32, &y1, &u1, &v1);
+    let f2 = YuvFrame::new(W as u32, H as u32, &y2, &u2, &v2);
 
     let idr = enc.encode_idr_cabac(&f0);
     let p = enc.encode_p_cabac(&f1, &EncodedFrameRef::from(&idr), 1, 4);
@@ -330,27 +295,9 @@ fn task475_b_8x8_mixed_cabac_path_exercised_on_per_cell_motion() {
     let (y1, u1, v1) = make_p(&y0);
     let (y2, u2, v2) = make_b(&y1);
 
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
-    let f2 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y2,
-        u: &u2,
-        v: &v2,
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W as u32, H as u32, &y1, &u1, &v1);
+    let f2 = YuvFrame::new(W as u32, H as u32, &y2, &u2, &v2);
 
     let idr = enc.encode_idr_cabac(&f0);
     let p = enc.encode_p_cabac(&f1, &EncodedFrameRef::from(&idr), 1, 4);

@@ -11,6 +11,7 @@
 //! * every rate-controlled stream decodes in our own registry decoder
 //!   AND byte-identically in a black-box reference decoder (when the
 //!   binary is present) — filler NAL units included.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase, VideoFrame};

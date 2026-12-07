@@ -551,7 +551,7 @@ impl EncoderSession {
         ecfg.aq_strength = cfg.aq_strength;
         // §A.3.1 — the decoded picture buffer the level grants.
         let pic_mbs = (geom.coded_width / 16) * (geom.coded_height / 16);
-        let dpb_frames = (crate::h264_decoder::max_dpb_mbs_for_level(ecfg.level_idc, false)
+        let dpb_frames = (crate::dpb_output::max_dpb_mbs_for_level(ecfg.level_idc, false)
             / pic_mbs)
             .clamp(1, 16);
         let refs = cfg.refs.clamp(1, dpb_frames);

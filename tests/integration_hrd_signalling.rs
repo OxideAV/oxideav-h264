@@ -18,6 +18,7 @@
 //! agreement with the black-box reference decoder, and black-box
 //! probing that demonstrably READS the annotation (the probe derives
 //! the tick rate from our VUI instead of its raw-stream default).
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase, VideoFrame};

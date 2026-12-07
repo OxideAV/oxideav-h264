@@ -15,6 +15,7 @@
 //! field POC, §C.4.4 complementary-pair output interleave, §8.7 field
 //! deblock, §8.2.4.2.5 field reference lists + field MC) against the
 //! §8-conformant reconstruction the encoder mirrors.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};

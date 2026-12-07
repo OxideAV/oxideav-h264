@@ -10,6 +10,7 @@
 //!    trial runs unchanged next to the 4:2:2 chroma path.
 //!  * Bit-exact self-roundtrip AND bit-exact black-box reference
 //!    decoder interop on both wire shapes.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase, VideoFrame};
@@ -56,13 +57,7 @@ fn make_source_422() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 
 fn encode_cabac_422(transform_8x8: bool) -> oxideav_h264::encoder::EncodedIdr {
     let (y, u, v) = make_source_422();
-    let frame = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(W as u32, H as u32, &y, &u, &v);
     let cfg = EncoderConfig::new(W as u32, H as u32)
         .with_cabac(true)
         .with_profile_idc(122)

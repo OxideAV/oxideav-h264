@@ -18,6 +18,7 @@
 //! recon) on an IDR + P + P GOP, single-plane output shape, and a
 //! byte-exact black-box cross-check against a stock reference decoder
 //! binary when present.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase, VideoFrame};
@@ -58,13 +59,7 @@ fn encode_mono_gop_entropy(qp: i32, n_p: usize, cabac: bool) -> MonoGop {
     let enc = Encoder::new(cfg);
 
     let y0 = make_luma(0);
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &[],
-        v: &[],
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &[], &[]);
     let idr = if cabac {
         enc.encode_idr_cabac(&f0)
     } else {
@@ -78,13 +73,7 @@ fn encode_mono_gop_entropy(qp: i32, n_p: usize, cabac: bool) -> MonoGop {
     let mut prev_p: Option<oxideav_h264::encoder::EncodedP> = None;
     for k in 1..=n_p {
         let yk = make_luma(k);
-        let fk = YuvFrame {
-            width: W as u32,
-            height: H as u32,
-            y: &yk,
-            u: &[],
-            v: &[],
-        };
+        let fk = YuvFrame::new(W as u32, H as u32, &yk, &[], &[]);
         let encode = |prev_ref: &EncodedFrameRef<'_>| {
             if cabac {
                 enc.encode_p_cabac(&fk, prev_ref, k as u32, 2 * k as u32)
@@ -304,13 +293,7 @@ fn encode_mono_ibp(qp: i32, cabac: bool, temporal: bool) -> MonoGop {
         .with_max_num_ref_frames(2);
     let enc = Encoder::new(cfg);
     let planes: Vec<Vec<u8>> = (0..3).map(make_luma).collect();
-    let mk = |k: usize| YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &planes[k],
-        u: &[],
-        v: &[],
-    };
+    let mk = |k: usize| YuvFrame::new(W as u32, H as u32, &planes[k], &[], &[]);
     let idr = if cabac {
         enc.encode_idr_cabac(&mk(0))
     } else {
@@ -402,13 +385,7 @@ fn encode_mono_gop_t8x8(qp: i32, n_p: usize, cabac: bool) -> MonoGop {
         .with_transform_8x8(true);
     let enc = Encoder::new(cfg);
     let y0 = make_luma(0);
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &[],
-        v: &[],
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &[], &[]);
     let idr = if cabac {
         enc.encode_idr_cabac(&f0)
     } else {
@@ -420,13 +397,7 @@ fn encode_mono_gop_t8x8(qp: i32, n_p: usize, cabac: bool) -> MonoGop {
     let mut prev_p: Option<oxideav_h264::encoder::EncodedP> = None;
     for k in 1..=n_p {
         let yk = make_luma(k);
-        let fk = YuvFrame {
-            width: W as u32,
-            height: H as u32,
-            y: &yk,
-            u: &[],
-            v: &[],
-        };
+        let fk = YuvFrame::new(W as u32, H as u32, &yk, &[], &[]);
         let encode = |prev_ref: &EncodedFrameRef<'_>| {
             if cabac {
                 enc.encode_p_cabac(&fk, prev_ref, k as u32, 2 * k as u32)
@@ -486,13 +457,7 @@ fn mono_transform_8x8_cabac_idr_codes_intra_8x8_mbs() {
             y0[j * W + i] = v.clamp(16.0, 235.0) as u8;
         }
     }
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &[],
-        v: &[],
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &[], &[]);
     let idr = enc.encode_idr_cabac(&f0);
     // The stream (whatever the per-MB picks) must still roundtrip.
     let gop = MonoGop {
@@ -541,13 +506,7 @@ fn mono_i4x4_idr_codes_i_nxn_and_roundtrips() {
             y0[j * W + i] = (60 + band * 90 + step) as u8;
         }
     }
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &[],
-        v: &[],
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &[], &[]);
     let idr = enc.encode_idr(&f0);
     eprintln!("mono I_NxN IDR: {} Intra_4x4 MBs", idr.i4x4_mb_count);
     assert!(

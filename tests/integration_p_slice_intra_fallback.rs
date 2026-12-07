@@ -16,6 +16,7 @@
 //!   * **At least one Intra_16x16 MB picked**: parse the resulting
 //!     bitstream and confirm at least one MB lands on a P-slice mb_type
 //!     in the intra range (raw 5..=30).
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};
@@ -73,20 +74,8 @@ fn make_p_frame_with_occluding_ball() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 fn round29_p_slice_intra_fallback_shrinks_occlusion_fixture() {
     let (y0, u0, v0) = make_textured_wall_64x64();
     let (y1, u1, v1) = make_p_frame_with_occluding_ball();
-    let f0 = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
+    let f0 = YuvFrame::new(64, 64, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(64, 64, &y1, &u1, &v1);
 
     // Baseline: intra fallback disabled (round-28 behaviour).
     let mut cfg_off = EncoderConfig::new(64, 64);
@@ -139,20 +128,8 @@ fn round29_p_slice_intra_fallback_decodes_through_self() {
     // our own decoder, verify bit-exact match against encoder recon.
     let (y0, u0, v0) = make_textured_wall_64x64();
     let (y1, u1, v1) = make_p_frame_with_occluding_ball();
-    let f0 = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
+    let f0 = YuvFrame::new(64, 64, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(64, 64, &y1, &u1, &v1);
 
     let cfg = EncoderConfig::new(64, 64);
     let enc = Encoder::new(cfg);
@@ -222,20 +199,8 @@ fn round29_p_slice_intra_fallback_ffmpeg_interop() {
 
     let (y0, u0, v0) = make_textured_wall_64x64();
     let (y1, u1, v1) = make_p_frame_with_occluding_ball();
-    let f0 = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
+    let f0 = YuvFrame::new(64, 64, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(64, 64, &y1, &u1, &v1);
 
     let cfg = EncoderConfig::new(64, 64);
     let enc = Encoder::new(cfg);
@@ -309,20 +274,8 @@ fn round29_p_slice_intra_fallback_picks_intra_for_occluded_mbs() {
 
     let (y0, u0, v0) = make_textured_wall_64x64();
     let (y1, u1, v1) = make_p_frame_with_occluding_ball();
-    let f0 = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
+    let f0 = YuvFrame::new(64, 64, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(64, 64, &y1, &u1, &v1);
 
     let cfg = EncoderConfig::new(64, 64);
     let enc = Encoder::new(cfg);

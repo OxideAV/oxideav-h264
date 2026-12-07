@@ -10,6 +10,7 @@
 //! Like its sibling, this test looks for the clip at the path in
 //! `OXIDEAV_SAMPLES_H264_FOREMAN` (or a hardcoded author default) and
 //! skips if the sample is missing.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};

@@ -18,6 +18,7 @@
 //! Cross-reference: §7.3.4 (mb_skip_run), §7.4.5 Table 7-14
 //! (B_Skip is implicit; B_Direct_16x16 is raw mb_type 0),
 //! §8.4.1.2 / §8.4.1.2.2 (direct-mode MV derivation).
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};
@@ -86,13 +87,7 @@ fn round21_static_picture_uses_b_skip() {
     let enc = Encoder::new(cfg);
 
     let (y0, u0, v0) = make_static_picture();
-    let f = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
+    let f = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
 
     let idr = enc.encode_idr(&f);
     let p = enc.encode_p(&f, &EncodedFrameRef::from(&idr), 1, 4);
@@ -224,27 +219,9 @@ fn round21_midpoint_b_slice_decoder_match() {
     let u2 = vec![128u8; (W / 2) * (H / 2)];
     let v2 = vec![128u8; (W / 2) * (H / 2)];
 
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
-    let f2 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y2,
-        u: &u2,
-        v: &v2,
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W as u32, H as u32, &y1, &u1, &v1);
+    let f2 = YuvFrame::new(W as u32, H as u32, &y2, &u2, &v2);
 
     let idr = enc.encode_idr(&f0);
     let p = enc.encode_p(&f1, &EncodedFrameRef::from(&idr), 1, 4);
@@ -307,13 +284,7 @@ fn round21_b_skip_ffmpeg_interop() {
     let enc = Encoder::new(cfg);
 
     let (y0, u0, v0) = make_static_picture();
-    let f = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
+    let f = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
 
     let idr = enc.encode_idr(&f);
     let p = enc.encode_p(&f, &EncodedFrameRef::from(&idr), 1, 4);

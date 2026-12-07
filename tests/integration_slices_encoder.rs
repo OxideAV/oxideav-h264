@@ -7,6 +7,7 @@
 //! (multi-slice, ASO, redundant slices, constrained intra) are also
 //! byte-checked against it; FMO streams are pinned by our decoder only
 //! (the reference decoder binary does not implement slice groups).
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};

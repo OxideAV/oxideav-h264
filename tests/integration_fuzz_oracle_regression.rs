@@ -9,6 +9,7 @@
 //! exercise our decoder alone and assert it does the right thing for
 //! the input the oracle reported. The cross-decode oracle itself
 //! lives in `fuzz/fuzz_targets/ffmpeg_oracle_decode.rs`.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};

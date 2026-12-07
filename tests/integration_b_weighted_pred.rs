@@ -19,6 +19,7 @@
 //!     our own H264CodecDecoder.
 //!   * If ffmpeg is available, it cross-decodes the weighted bitstream
 //!     to the same recon as our encoder predicts (≤ 1 LSB drift).
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};
@@ -110,27 +111,9 @@ fn encode_with(weighted: bool) -> (usize, usize, usize, Vec<u8>, Vec<u8>) {
     let (y1, u1, v1) = make_p_bright();
     let (y2, u2, v2) = make_b_fade(&y0, &y1);
 
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
-    let f2 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y2,
-        u: &u2,
-        v: &v2,
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W as u32, H as u32, &y1, &u1, &v1);
+    let f2 = YuvFrame::new(W as u32, H as u32, &y2, &u2, &v2);
 
     let idr = enc.encode_idr(&f0);
     let p = enc.encode_p(&f1, &EncodedFrameRef::from(&idr), 1, 4);

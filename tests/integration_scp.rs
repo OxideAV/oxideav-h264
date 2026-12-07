@@ -25,6 +25,7 @@
 //!   * black-box cross-check against a stock reference decoder binary
 //!     when it accepts the stream (skipped, with a note, when the
 //!     binary rejects separate-colour-plane streams).
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase, VideoFrame};
@@ -238,31 +239,13 @@ fn scp_planes_match_standalone_monochrome_decodes() {
                 _ => &sources[k].2,
             }
         };
-        let f0 = YuvFrame {
-            width: W as u32,
-            height: H as u32,
-            y: src(0),
-            u: &[],
-            v: &[],
-        };
+        let f0 = YuvFrame::new(W as u32, H as u32, src(0), &[], &[]);
         let idr = mono.encode_idr(&f0);
         let mut stream = idr.annex_b.clone();
-        let f1 = YuvFrame {
-            width: W as u32,
-            height: H as u32,
-            y: src(1),
-            u: &[],
-            v: &[],
-        };
+        let f1 = YuvFrame::new(W as u32, H as u32, src(1), &[], &[]);
         let p1 = mono.encode_p(&f1, &EncodedFrameRef::from(&idr), 1, 2);
         stream.extend_from_slice(&p1.annex_b);
-        let f2 = YuvFrame {
-            width: W as u32,
-            height: H as u32,
-            y: src(2),
-            u: &[],
-            v: &[],
-        };
+        let f2 = YuvFrame::new(W as u32, H as u32, src(2), &[], &[]);
         let p2 = mono.encode_p(&f2, &EncodedFrameRef::from(&p1), 2, 4);
         stream.extend_from_slice(&p2.annex_b);
 
@@ -421,13 +404,7 @@ fn scp_plane0_only_stream_is_bounded_and_errors() {
             .with_qp(40),
     );
     let y: Vec<u8> = (0..SW * SH).map(|i| (i % 251) as u8).collect();
-    let f = YuvFrame {
-        width: SW as u32,
-        height: SH as u32,
-        y: &y,
-        u: &[],
-        v: &[],
-    };
+    let f = YuvFrame::new(SW as u32, SH as u32, &y, &[], &[]);
     let idr = enc.encode_idr(&f);
     let mut stream = idr.annex_b.clone();
     let mut prev: Option<oxideav_h264::encoder::EncodedP> = None;

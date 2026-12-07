@@ -45,6 +45,7 @@
 //! ```sh
 //! cargo test -p oxideav-h264 --test integration_conformance -- --nocapture
 //! ```
+#![cfg(feature = "registry")]
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};

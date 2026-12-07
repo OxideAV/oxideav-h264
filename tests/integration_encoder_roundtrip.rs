@@ -12,6 +12,7 @@
 //!    original — only the DC of each MB survives quantization, so the
 //!    recon is far from photometric).
 //!  * No spurious decoder errors; the stream parses end-to-end.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};
@@ -66,13 +67,7 @@ fn make_testsrc_chroma_64x64() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 #[test]
 fn encode_decode_roundtrip_matches_local_recon() {
     let (y, u, v) = make_testsrc_64x64();
-    let frame = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(64, 64, &y, &u, &v);
     let cfg = EncoderConfig::new(64, 64);
     let enc = Encoder::new(cfg);
     let out = enc.encode_idr(&frame);
@@ -150,13 +145,7 @@ fn mse_y(orig: &[u8], recon: &[u8]) -> f64 {
 #[test]
 fn encode_decode_roundtrip_chroma_residual() {
     let (y, u, v) = make_testsrc_chroma_64x64();
-    let frame = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(64, 64, &y, &u, &v);
     let cfg = EncoderConfig::new(64, 64);
     let enc = Encoder::new(cfg);
     let out = enc.encode_idr(&frame);
@@ -265,13 +254,7 @@ fn make_mixed_128x128() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 #[test]
 fn encode_mixed_picture_picks_non_dc_modes() {
     let (y, u, v) = make_mixed_128x128();
-    let frame = YuvFrame {
-        width: 128,
-        height: 128,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(128, 128, &y, &u, &v);
     let cfg = EncoderConfig::new(128, 128);
     let enc = Encoder::new(cfg);
     let out = enc.encode_idr(&frame);
@@ -319,13 +302,7 @@ fn ffmpeg_decode_chroma_residual_matches() {
         return;
     }
     let (y, u, v) = make_testsrc_chroma_64x64();
-    let frame = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(64, 64, &y, &u, &v);
     let cfg = EncoderConfig::new(64, 64);
     let enc = Encoder::new(cfg);
     let out = enc.encode_idr(&frame);
@@ -405,13 +382,7 @@ fn ffmpeg_decode_matches_encoder_recon() {
         return;
     }
     let (y, u, v) = make_testsrc_64x64();
-    let frame = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(64, 64, &y, &u, &v);
     let cfg = EncoderConfig::new(64, 64);
     let enc = Encoder::new(cfg);
     let out = enc.encode_idr(&frame);
@@ -500,13 +471,7 @@ fn make_noisy_64x64() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 #[test]
 fn round3_ac_residual_lifts_psnr_on_noisy_picture() {
     let (y, u, v) = make_noisy_64x64();
-    let frame = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(64, 64, &y, &u, &v);
     let mut cfg = EncoderConfig::new(64, 64);
     cfg.qp = 18; // Low QP so AC actually survives quantization.
     let enc = Encoder::new(cfg);
@@ -575,13 +540,7 @@ fn round3_ffmpeg_decode_noisy_picture_matches() {
         return;
     }
     let (y, u, v) = make_noisy_64x64();
-    let frame = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(64, 64, &y, &u, &v);
     let mut cfg = EncoderConfig::new(64, 64);
     cfg.qp = 18;
     let enc = Encoder::new(cfg);
@@ -669,13 +628,7 @@ fn make_oriented_edges_64x64() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 #[test]
 fn round4_i_nxn_lifts_psnr_on_oriented_edges() {
     let (y, u, v) = make_oriented_edges_64x64();
-    let frame = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(64, 64, &y, &u, &v);
     let mut cfg = EncoderConfig::new(64, 64);
     cfg.qp = 26;
     let enc = Encoder::new(cfg);
@@ -722,13 +675,7 @@ fn round4_ffmpeg_decode_oriented_edges_matches() {
         return;
     }
     let (y, u, v) = make_oriented_edges_64x64();
-    let frame = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(64, 64, &y, &u, &v);
     let mut cfg = EncoderConfig::new(64, 64);
     cfg.qp = 26;
     let enc = Encoder::new(cfg);
@@ -826,13 +773,7 @@ fn make_dc_staircase_64x64() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 #[test]
 fn round14_deblock_self_roundtrip_matches() {
     let (y, u, v) = make_dc_staircase_64x64();
-    let frame = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(64, 64, &y, &u, &v);
     let cfg = EncoderConfig::new(64, 64);
     let enc = Encoder::new(cfg);
     let out = enc.encode_idr(&frame);
@@ -893,13 +834,7 @@ fn round14_ffmpeg_decode_deblocked_matches() {
         return;
     }
     let (y, u, v) = make_dc_staircase_64x64();
-    let frame = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(64, 64, &y, &u, &v);
     let cfg = EncoderConfig::new(64, 64);
     let enc = Encoder::new(cfg);
     let out = enc.encode_idr(&frame);

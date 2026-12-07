@@ -98,13 +98,7 @@ fn build_idr_only(w: u32, h: u32) -> (Vec<u8>, usize) {
     let (y, u, v) = make_yuv420(w as usize, h as usize, 0);
     let cfg = EncoderConfig::new(w, h);
     let enc = Encoder::new(cfg);
-    let idr = enc.encode_idr(&YuvFrame {
-        width: w,
-        height: h,
-        y: &y,
-        u: &u,
-        v: &v,
-    });
+    let idr = enc.encode_idr(&YuvFrame::new(w, h, &y, &u, &v));
     (idr.annex_b, 1)
 }
 
@@ -116,13 +110,7 @@ fn build_idr_plus_p(w: u32, h: u32, n_p: u32) -> (Vec<u8>, usize) {
     let enc = Encoder::new(cfg);
     let mut stream = Vec::new();
     let (y0, u0, v0) = make_yuv420(w as usize, h as usize, 0);
-    let idr = enc.encode_idr(&YuvFrame {
-        width: w,
-        height: h,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    });
+    let idr = enc.encode_idr(&YuvFrame::new(w, h, &y0, &u0, &v0));
     stream.extend_from_slice(&idr.annex_b);
     // Each P references the prior frame's recon implicitly via
     // `EncodedFrameRef::from(prev)` — we walk the gradient phase so
@@ -133,13 +121,7 @@ fn build_idr_plus_p(w: u32, h: u32, n_p: u32) -> (Vec<u8>, usize) {
         let phase = (k as usize + 1) * 2;
         let (yi, ui, vi) = make_yuv420(w as usize, h as usize, phase);
         let p = enc.encode_p(
-            &YuvFrame {
-                width: w,
-                height: h,
-                y: &yi,
-                u: &ui,
-                v: &vi,
-            },
+            &YuvFrame::new(w, h, &yi, &ui, &vi),
             &prev_ref,
             k + 1,
             (k + 1) * 2,
@@ -170,33 +152,15 @@ fn build_idr_p_b(w: u32, h: u32) -> (Vec<u8>, usize) {
     let f1 = (y1.clone(), u1.clone(), v1.clone());
     let (y2, u2, v2) = make_b_yuv420(w as usize, h as usize, &f0, &f1);
 
-    let idr = enc.encode_idr(&YuvFrame {
-        width: w,
-        height: h,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    });
+    let idr = enc.encode_idr(&YuvFrame::new(w, h, &y0, &u0, &v0));
     let p = enc.encode_p(
-        &YuvFrame {
-            width: w,
-            height: h,
-            y: &y1,
-            u: &u1,
-            v: &v1,
-        },
+        &YuvFrame::new(w, h, &y1, &u1, &v1),
         &EncodedFrameRef::from(&idr),
         1,
         4,
     );
     let b = enc.encode_b(
-        &YuvFrame {
-            width: w,
-            height: h,
-            y: &y2,
-            u: &u2,
-            v: &v2,
-        },
+        &YuvFrame::new(w, h, &y2, &u2, &v2),
         &EncodedFrameRef::from(&idr),
         &EncodedFrameRef::from(&p),
         1,
@@ -216,13 +180,7 @@ fn build_idr_422(w: u32, h: u32) -> (Vec<u8>, usize) {
     cfg.profile_idc = 122; // High 4:2:2.
     cfg.chroma_format_idc = 2;
     let enc = Encoder::new(cfg);
-    let idr = enc.encode_idr(&YuvFrame {
-        width: w,
-        height: h,
-        y: &y,
-        u: &u,
-        v: &v,
-    });
+    let idr = enc.encode_idr(&YuvFrame::new(w, h, &y, &u, &v));
     (idr.annex_b, 1)
 }
 

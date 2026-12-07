@@ -11,6 +11,7 @@
 //! * §7.4.1.2.3 — AUD marks access unit boundary
 //! * §7.4.1.2.4 — detection of first VCL NAL unit of a primary coded
 //!   picture (the list of conditions we compare)
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};

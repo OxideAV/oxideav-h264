@@ -11,6 +11,7 @@
 //! time (skipping when the binary is absent), decode them with our
 //! decoder, and require byte-exact agreement with the reference
 //! decoder's planar YUV output.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};

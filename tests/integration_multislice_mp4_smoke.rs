@@ -13,6 +13,7 @@
 //!      packet count (fewer than the packet count when CABAC fails on
 //!      some slices, AND never more than the stream has primary coded
 //!      pictures even with multiple slices per picture).
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};

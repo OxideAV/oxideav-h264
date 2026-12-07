@@ -19,6 +19,7 @@
 //! Spec references: §7.3.5 / §7.3.5.1 / §7.3.5.3 (I_NxN syntax at
 //! ChromaArrayType == 3), §8.3.1 (Intra_4x4 prediction), §8.3.4.5
 //! (chroma coded like luma), §9.2.1.1 (per-plane nC).
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase, VideoFrame};
@@ -77,13 +78,7 @@ fn make_source_444() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 
 fn encode_444(transform_8x8: bool) -> oxideav_h264::encoder::EncodedIdr {
     let (y, u, v) = make_source_444();
-    let frame = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(W as u32, H as u32, &y, &u, &v);
     let cfg = EncoderConfig::new(W as u32, H as u32)
         .with_profile_idc(244)
         .with_chroma_format_idc(3)

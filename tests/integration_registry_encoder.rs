@@ -8,6 +8,7 @@
 //! `Frame::Video`, packets come back Annex B with in-band SPS/PPS,
 //! and the whole product must round-trip through the registry
 //! *decoder*.
+#![cfg(feature = "registry")]
 
 use oxideav_core::{
     CodecId, CodecParameters, Error, Frame, Packet, Rational, VideoFrame, VideoPlane,

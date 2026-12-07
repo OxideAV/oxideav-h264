@@ -21,6 +21,7 @@
 //!   before it — see `integration_stream_params.rs`);
 //! * the answers and generations after every frame are identical with
 //!   1 and 8 worker threads.
+#![cfg(feature = "registry")]
 
 use oxideav_core::{
     CodecId, CodecParameters, ColorRange, ColorSignal, Decoder, ExecutionContext, Frame,
@@ -429,13 +430,7 @@ fn monochrome_answers_gray() {
     let y: Vec<u8> = (0..(w * h) as usize)
         .map(|i| (i % 200) as u8 + 16)
         .collect();
-    let idr = Encoder::new(cfg).encode_idr(&YuvFrame {
-        width: w,
-        height: h,
-        y: &y,
-        u: &[],
-        v: &[],
-    });
+    let idr = Encoder::new(cfg).encode_idr(&YuvFrame::new(w, h, &y, &[], &[]));
     for threads in [1, 8] {
         let trace = decode_streamed(&idr.annex_b, threads, "mono");
         assert_eq!(trace.len(), 1);

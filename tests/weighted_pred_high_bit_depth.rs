@@ -11,6 +11,7 @@
 //! `pred_weight_table()`. Every sample of the P picture is then fixed by the
 //! standard's equation 8-449 applied to the PCM samples, with no residual and
 //! no deblocking in the way.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};

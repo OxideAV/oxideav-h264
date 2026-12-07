@@ -8,6 +8,7 @@
 //! decoder's §7.3.2.3 SEI envelope + §D.1.8 payload parsers, and the
 //! stream decodes identically with and without the SEI in both our
 //! decoder and the black-box reference decoder (SEI is informative).
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};

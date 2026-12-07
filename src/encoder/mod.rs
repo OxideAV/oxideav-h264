@@ -268,12 +268,27 @@ const LUMA_4X4_BLK: [(usize, usize); 16] = [
 /// (H/2)`. When the encoder is configured for 4:2:2
 /// (`EncoderConfig::chroma_format_idc = 2`, round 27), `u` / `v` length
 /// is `(W/2) * H` — half-width, full-height per §6.2 Table 6-1.
+#[non_exhaustive]
 pub struct YuvFrame<'a> {
     pub width: u32,
     pub height: u32,
     pub y: &'a [u8],
     pub u: &'a [u8],
     pub v: &'a [u8],
+}
+
+impl<'a> YuvFrame<'a> {
+    /// Borrow three planes as one input picture. See the type docs for
+    /// the expected plane sizes.
+    pub fn new(width: u32, height: u32, y: &'a [u8], u: &'a [u8], v: &'a [u8]) -> Self {
+        Self {
+            width,
+            height,
+            y,
+            u,
+            v,
+        }
+    }
 }
 
 /// Encoder configuration.
@@ -319,6 +334,7 @@ pub enum ScalingMatrixMode {
 /// uniformly in its own quantiser — matching the §8.5.9 weightScale
 /// the decoder derives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CustomScalingLists {
     /// 4x4 intra list (SPS/PPS lists 0..=2), scan order.
     pub intra4: [i32; 16],
@@ -331,6 +347,16 @@ pub struct CustomScalingLists {
 }
 
 impl CustomScalingLists {
+    /// Build from the four lists, each in scan order.
+    pub fn new(intra4: [i32; 16], inter4: [i32; 16], intra8: [i32; 64], inter8: [i32; 64]) -> Self {
+        Self {
+            intra4,
+            inter4,
+            intra8,
+            inter8,
+        }
+    }
+
     /// §7.4.2.1.1.1 — all entries must lie in `1..=255`.
     pub fn is_valid(&self) -> bool {
         self.intra4.iter().all(|v| (1..=255).contains(v))
@@ -4993,7 +5019,7 @@ pub struct EncodedIdr {
 impl EncodedIdr {
     /// Build a [`EncodedIdr`] from all of its fields.
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    pub(crate) fn new(
         annex_b: Vec<u8>,
         recon_y: Vec<u8>,
         recon_u: Vec<u8>,
@@ -5026,6 +5052,7 @@ impl EncodedIdr {
 /// bottom-right of the parent MB, mirroring `MvGridSlot::mv_l0_8x8` order).
 /// `(mb_y * width_mbs + mb_x) * 4 + partition`.
 #[derive(Debug, Clone, Copy, Default)]
+#[non_exhaustive]
 pub struct FrameRefPartitionMv {
     /// L0 motion vector in quarter-pel units. `(0, 0)` for intra MBs.
     pub mv_l0: (i16, i16),
@@ -5076,7 +5103,7 @@ pub struct EncodedP {
 impl EncodedP {
     /// Build a [`EncodedP`] from all of its fields.
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    pub(crate) fn new(
         annex_b: Vec<u8>,
         recon_y: Vec<u8>,
         recon_u: Vec<u8>,
@@ -8893,6 +8920,7 @@ impl Encoder {
 /// `EncodedP` it is `2 * pic_order_cnt_lsb` matching the encoder's
 /// frame-coding convention (`TopFieldOrderCnt = pic_order_cnt_lsb`,
 /// frame POC = min(top, bottom) = top in our setup).
+#[non_exhaustive]
 pub struct EncodedFrameRef<'a> {
     pub width: u32,
     pub height: u32,
@@ -8905,6 +8933,40 @@ pub struct EncodedFrameRef<'a> {
     /// §8.2.1 picture order count of this reference. Used by §8.4.1.2.3
     /// temporal direct (round 24); ignored by spatial direct.
     pub pic_order_cnt: i32,
+}
+
+impl<'a> EncodedFrameRef<'a> {
+    /// Borrow a reconstruction as a reference picture, with no colocated
+    /// MV data (treated as all-intra) and `pic_order_cnt = 0`.
+    pub fn new(
+        width: u32,
+        height: u32,
+        recon_y: &'a [u8],
+        recon_u: &'a [u8],
+        recon_v: &'a [u8],
+    ) -> Self {
+        Self {
+            width,
+            height,
+            recon_y,
+            recon_u,
+            recon_v,
+            partition_mvs: &[],
+            pic_order_cnt: 0,
+        }
+    }
+
+    /// Set the per-8x8 colocated partition MVs (see the field docs).
+    pub fn with_partition_mvs(mut self, partition_mvs: &'a [FrameRefPartitionMv]) -> Self {
+        self.partition_mvs = partition_mvs;
+        self
+    }
+
+    /// Set the picture order count of this reference.
+    pub fn with_pic_order_cnt(mut self, pic_order_cnt: i32) -> Self {
+        self.pic_order_cnt = pic_order_cnt;
+        self
+    }
 }
 
 impl<'a> From<&'a EncodedIdr> for EncodedFrameRef<'a> {
@@ -9499,7 +9561,7 @@ pub struct EncodedB {
 impl EncodedB {
     /// Build a [`EncodedB`] from all of its fields.
     #[allow(clippy::too_many_arguments)]
-    pub fn new(
+    pub(crate) fn new(
         annex_b: Vec<u8>,
         recon_y: Vec<u8>,
         recon_u: Vec<u8>,

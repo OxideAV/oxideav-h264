@@ -10,6 +10,7 @@
 //! Every stream decodes bit-exactly in our decoder (against the
 //! session's own reconstruction) and byte-exactly in a black-box
 //! decoder; Intra_8x8 must actually be chosen.
+#![cfg(feature = "registry")]
 
 use oxideav_core::{CodecId, CodecParameters, Frame, Packet, TimeBase};
 use oxideav_h264::encoder::deep::{DeepConfig, DeepPictureKind, DeepSession};

@@ -25,6 +25,7 @@
 //! decision this content takes on many macroblocks — the seven P
 //! pictures of `cqp30_cabac` went from 3226 to 2751 bytes. IDR access
 //! units and every CAVLC stream are unchanged.
+#![cfg(feature = "registry")]
 
 use oxideav_core::{
     CodecId, CodecParameters, Error, Frame, Packet, Rational, VideoFrame, VideoPlane,

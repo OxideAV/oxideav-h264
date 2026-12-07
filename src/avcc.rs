@@ -193,6 +193,9 @@ impl AvcDecoderConfigurationRecord {
     }
 
     /// The first SPS, parsed (§7.3.2.1.1).
+    ///
+    /// Hidden: returns the internal, unstable `sps::Sps` type.
+    #[doc(hidden)]
     pub fn parsed_sps(&self) -> Result<Sps, AvccError> {
         let first = self.sps.first().ok_or(AvccError::NoSps)?;
         parse_sps(first)

@@ -16,6 +16,7 @@
 //!   * A discriminator pin: the non-flat P stream must differ from
 //!     the flat encode of the same GOP (the inter weightScale really
 //!     shapes the coded residual).
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase, VideoFrame};
@@ -98,12 +99,7 @@ fn custom_lists() -> CustomScalingLists {
         intra8[j] = 10 + (j as i32);
         inter8[j] = 12 + (j as i32) / 2;
     }
-    CustomScalingLists {
-        intra4,
-        inter4,
-        intra8,
-        inter8,
-    }
+    CustomScalingLists::new(intra4, inter4, intra8, inter8)
 }
 
 struct Gop {
@@ -117,27 +113,9 @@ fn encode_gop(mode: ScalingMatrixMode, transform_8x8: bool) -> Gop {
     let (y0, u0, v0) = make_frame0();
     let (y2, u2, v2) = make_frame_p();
     let y1 = make_frame_b(&y0, &y2);
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y1,
-        u: &u0,
-        v: &v0,
-    };
-    let f2 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y2,
-        u: &u2,
-        v: &v2,
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W as u32, H as u32, &y1, &u0, &v0);
+    let f2 = YuvFrame::new(W as u32, H as u32, &y2, &u2, &v2);
     let cfg = EncoderConfig::new(W as u32, H as u32)
         .with_scaling_matrix(mode)
         .with_transform_8x8(transform_8x8)

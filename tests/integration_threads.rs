@@ -1,6 +1,7 @@
 //! A decoder granted a worker budget through
 //! `Decoder::set_execution_context` must emit exactly the frames the
 //! single-threaded decoder emits, for every budget.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, ExecutionContext, Frame, Packet, TimeBase};

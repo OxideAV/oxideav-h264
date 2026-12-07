@@ -404,6 +404,7 @@ pub enum SeiError {
 
 /// §D.2.2 — buffering_period.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BufferingPeriod {
     pub seq_parameter_set_id: u32,
     pub nal_hrd: Option<Vec<CpbRemovalDelay>>, // per SchedSelIdx
@@ -411,6 +412,7 @@ pub struct BufferingPeriod {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CpbRemovalDelay {
     pub initial_cpb_removal_delay: u32,
     pub initial_cpb_removal_delay_offset: u32,
@@ -418,6 +420,7 @@ pub struct CpbRemovalDelay {
 
 /// §D.2.3 — pic_timing.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PicTiming {
     pub cpb_removal_delay: u32,
     pub dpb_output_delay: u32,
@@ -425,12 +428,14 @@ pub struct PicTiming {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PicStructInfo {
     pub pic_struct: u8, // 0..=8
     pub clock_timestamps: Vec<Option<ClockTimestamp>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ClockTimestamp {
     pub ct_type: u8,
     pub nuit_field_based_flag: bool,
@@ -447,6 +452,7 @@ pub struct ClockTimestamp {
 
 /// §D.2.7 — user_data_unregistered.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct UserDataUnregistered {
     pub uuid: [u8; 16],
     pub user_data: Vec<u8>,
@@ -463,6 +469,7 @@ pub struct UserDataUnregistered {
 /// on `country_code` / `country_code_extension` and parse `payload_bytes`
 /// against the relevant T.35 terminal-provider spec).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct UserDataRegisteredItuTT35 {
     /// itu_t_t35_country_code (u(8)). 0xB5 = USA, 0x26 = China, etc.
     pub country_code: u8,
@@ -482,6 +489,7 @@ pub struct UserDataRegisteredItuTT35 {
 /// coded picture rectangle, and a positive offset shrinks the rectangle
 /// from that edge.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PanScanRect {
     pub pan_scan_rect_id: u32,
     pub cancel_flag: bool,
@@ -490,6 +498,7 @@ pub struct PanScanRect {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PanScanRectBody {
     /// One entry per rectangle (length = pan_scan_cnt_minus1 + 1).
     pub rects: Vec<PanScanRectOffsets>,
@@ -497,6 +506,7 @@ pub struct PanScanRectBody {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PanScanRectOffsets {
     pub left_offset: i32,
     pub right_offset: i32,
@@ -506,6 +516,7 @@ pub struct PanScanRectOffsets {
 
 /// §D.2.8 — recovery_point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RecoveryPoint {
     pub recovery_frame_cnt: u32,
     pub exact_match_flag: bool,
@@ -519,6 +530,7 @@ pub struct RecoveryPoint {
 /// for `full_frame_freeze_repetition_period` decoded pictures (in
 /// output order); see §D.2.15 for the persistence semantics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FullFrameFreeze {
     pub full_frame_freeze_repetition_period: u32,
 }
@@ -529,6 +541,7 @@ pub struct FullFrameFreeze {
 /// by `snapshot_id` (typically used to mark a frame for
 /// thumbnail / KLV-style external indexing).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FullFrameSnapshot {
     pub snapshot_id: u32,
 }
@@ -539,6 +552,7 @@ pub struct FullFrameSnapshot {
 /// pre-deblocking-filter or post-deblocking-filter samples. When
 /// `cancel_flag` is true the body is absent (see §D.2.22).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DeblockingFilterDisplayPreference {
     pub cancel_flag: bool,
     pub display_prior_to_deblocking_preferred_flag: bool,
@@ -548,6 +562,7 @@ pub struct DeblockingFilterDisplayPreference {
 
 /// §D.2.29 — mastering_display_colour_volume (HDR10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MasteringDisplayColourVolume {
     /// 3 primaries, each (x, y) in 0..=50000 range.
     pub display_primaries: [(u16, u16); 3],
@@ -558,6 +573,7 @@ pub struct MasteringDisplayColourVolume {
 
 /// §D.2.31 — content_light_level_info (HDR10).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ContentLightLevelInfo {
     pub max_content_light_level: u16,
     pub max_pic_average_light_level: u16,
@@ -573,6 +589,7 @@ pub struct ContentLightLevelInfo {
 /// interleaving) the four grid-position nibbles are not transmitted
 /// and remain zero.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FramePackingArrangement {
     pub id: u32,
     pub cancel_flag: bool,
@@ -599,6 +616,7 @@ pub struct FramePackingArrangement {
 /// When `cancel_flag` is true all other fields are omitted from the
 /// bitstream and default to zero.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DisplayOrientation {
     pub cancel_flag: bool,
     pub hor_flip: bool,
@@ -624,6 +642,7 @@ pub struct DisplayOrientation {
 /// * `filter_hint_type == 1` (two 1-D FIRs) implies
 ///   `filter_hint_size_y == 2`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PostFilterHint {
     pub filter_hint_size_x: u32,
     pub filter_hint_size_y: u32,
@@ -641,6 +660,7 @@ pub struct PostFilterHint {
 /// (the body is absent). Otherwise the `model` enum captures the
 /// model-specific payload keyed by `tone_map_model_id`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ToneMappingInfo {
     pub tone_map_id: u32,
     pub cancel_flag: bool,
@@ -648,6 +668,7 @@ pub struct ToneMappingInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ToneMappingBody {
     pub repetition_period: u32,
     pub coded_data_bit_depth: u8,
@@ -658,6 +679,7 @@ pub struct ToneMappingBody {
 
 /// §D.2.25 — per-`tone_map_model_id` payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ToneMappingModel {
     /// model_id = 0 — linear mapping in `[min_value, max_value]`.
     Linear { min_value: u32, max_value: u32 },
@@ -777,12 +799,14 @@ impl ToneMappingBody {
 /// `film_grain_characteristics_repetition_period` is exposed on the
 /// body for callers that need to know whether the message persists.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FilmGrainCharacteristics {
     pub cancel_flag: bool,
     pub body: Option<FilmGrainBody>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FilmGrainBody {
     pub model_id: u8, // u(2)
     pub separate_colour_description_present_flag: bool,
@@ -806,6 +830,7 @@ pub struct FilmGrainBody {
 
 /// §D.1.21 / §D.2.21 — per-component film-grain model parameters.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FilmGrainComponent {
     /// `num_model_values_minus1[c]`. The number of `comp_model_value`
     /// entries per intensity interval is this value plus one. Per
@@ -818,6 +843,7 @@ pub struct FilmGrainComponent {
 
 /// §D.1.21 — one intensity interval's bounds plus its model values.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FilmGrainIntensityInterval {
     pub lower_bound: u8,
     pub upper_bound: u8,
@@ -826,6 +852,7 @@ pub struct FilmGrainIntensityInterval {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FilmGrainSeparateColourDescription {
     pub bit_depth_luma_minus8: u8,   // u(3)
     pub bit_depth_chroma_minus8: u8, // u(3)
@@ -1379,6 +1406,7 @@ pub fn parse_user_data_registered_itu_t_t35(
 
 /// ATSC1 user_identifier registered values (A/53 Part 4 Table 6.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Atsc1UserIdentifier {
     /// 'GA94' (0x47413934) — ATSC_user_data() body per A/53 Part 4 §6.2.3.
     Ga94,
@@ -1403,6 +1431,7 @@ impl Atsc1UserIdentifier {
 
 /// One ATSC_user_data() entry per A/53 Part 4 §6.2.3 Table 6.8 / Table 6.9.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Atsc1UserData {
     /// `user_data_type_code == 0x03` — MPEG_cc_data() per Table 6.10.
     ///
@@ -1430,6 +1459,7 @@ pub enum Atsc1UserData {
 /// resolved 4-bit `active_format` value; the reserved bits are validated
 /// against their fixed patterns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AfdData {
     pub active_format_flag: bool,
     /// `active_format` per A/53 Part 4 Table 6.14. Only meaningful when
@@ -1445,6 +1475,7 @@ pub struct AfdData {
 /// `top_bar_flag` shall equal `bottom_bar_flag`, and `left_bar_flag`
 /// shall equal `right_bar_flag`. We enforce both constraints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BarData {
     /// `(line_number_end_of_top_bar, line_number_start_of_bottom_bar)` —
     /// `Some(_)` when `top_bar_flag == bottom_bar_flag == 1`. Each value
@@ -1464,6 +1495,7 @@ pub struct BarData {
 /// any value other than `0x0031` so consumers can assume it. The structured
 /// `user_identifier` enum disambiguates the inner body type.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Atsc1Envelope {
     /// `provider_code` — always `0x0031` after a successful parse.
     pub provider_code: u16,
@@ -1475,6 +1507,7 @@ pub struct Atsc1Envelope {
 
 /// Inner body of an ATSC1 envelope.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Atsc1Body {
     /// `'GA94'` → `ATSC_user_data()` per Table 6.8.
     AtscUserData(Atsc1UserData),
@@ -2067,6 +2100,7 @@ pub fn parse_alternative_transfer_characteristics(payload: &[u8]) -> Result<u8, 
 ///   `spareUnitFlagInBoxOutOrder[ ]` (Eq. D-4 / D-5) needs the
 ///   box-out scan and is left to a caller that has the §8.2.2.4 walk.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SparePicEntry {
     /// `delta_spare_frame_num[ i ]` — identifies the i-th spare picture
     /// relative to the running candidate frame_num (Eq. D-3). In the
@@ -2121,6 +2155,7 @@ pub struct SparePicEntry {
 /// when the active SPS has `frame_mbs_only_flag == 0`; the parser reads
 /// that flag from [`SeiContext::frame_mbs_only_flag`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DecRefPicMarkingRepetition {
     /// `original_idr_flag` — `true` when the repeated structure originally
     /// occurred in an IDR picture (§D.2.9). Also serves as the `IdrPicFlag`
@@ -2290,6 +2325,7 @@ fn parse_repeated_dec_ref_pic_marking(
 /// `spare_area_idc == 0` for every spare picture parses without needing
 /// PicSizeInMapUnits.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SparePic {
     /// `target_frame_num` — the frame_num of the target picture (§D.2.10).
     pub target_frame_num: u32,
@@ -2414,6 +2450,7 @@ pub fn parse_spare_pic(payload: &[u8], ctx: &SeiContext) -> Result<SparePic, Sei
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SceneInfo {
     pub scene_info_present_flag: bool,
     /// Present only when `scene_info_present_flag` is true.
@@ -2476,6 +2513,7 @@ pub fn parse_scene_info(payload: &[u8]) -> Result<SceneInfo, SeiError> {
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SubSeqInfo {
     /// Sub-sequence layer number of the current picture (< 256 per §D.2.11).
     pub sub_seq_layer_num: u32,
@@ -2529,6 +2567,7 @@ pub fn parse_sub_seq_info(payload: &[u8]) -> Result<SubSeqInfo, SeiError> {
 /// average_frame_rate)` triple, characterising the joint range of
 /// sub-sequence layers `0..=layer` (the loop counter index).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SubSeqLayerCharacteristic {
     /// `true` ⇒ `average_bit_rate` / `average_frame_rate` are rounded from
     /// statistically correct values; `false` ⇒ they are estimates.
@@ -2601,6 +2640,7 @@ impl SubSeqLayerCharacteristic {
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SubSeqLayerCharacteristics {
     /// One entry per sub-sequence layer; length == `num_sub_seq_layers_minus1
     /// + 1` (1..=256 entries).
@@ -2632,6 +2672,7 @@ pub fn parse_sub_seq_layer_characteristics(
 
 /// §D.2.13 — one referenced sub-sequence identifier triple.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SubSeqReference {
     /// Layer number of the referenced sub-sequence.
     pub ref_sub_seq_layer_num: u32,
@@ -2671,6 +2712,7 @@ pub struct SubSeqReference {
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SubSeqCharacteristics {
     /// Layer the message applies to (< 256 per §D.2.13).
     pub sub_seq_layer_num: u32,
@@ -2772,6 +2814,7 @@ pub fn parse_sub_seq_characteristics(payload: &[u8]) -> Result<SubSeqCharacteris
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ProgressiveRefinementSegmentStart {
     pub progressive_refinement_id: u32,
     pub num_refinement_steps_minus1: u32,
@@ -2834,6 +2877,7 @@ pub fn parse_progressive_refinement_segment_start(
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ProgressiveRefinementSegmentEnd {
     pub progressive_refinement_id: u32,
 }
@@ -2869,6 +2913,7 @@ pub fn parse_progressive_refinement_segment_end(
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct StereoVideoInfo {
     pub field_views_flag: bool,
     /// Present only when `field_views_flag` is true.
@@ -2932,6 +2977,7 @@ pub fn parse_stereo_video_info(payload: &[u8]) -> Result<StereoVideoInfo, SeiErr
 /// (`num_slice_groups`); when the field is missing or `<= 1` the §D.2.20
 /// width collapses to 0 bits and no slice_group_id is read.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MotionConstrainedSliceGroupSet {
     pub slice_group_ids: Vec<u32>,
     pub exact_sample_value_match_flag: bool,
@@ -3358,6 +3404,7 @@ pub fn parse_film_grain_characteristics(
 /// primary, in normalized increments of 0.00002. Per §D.2.33 each
 /// component is signed `i(32)` constrained to [-5 000 000, 5 000 000].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ContentColourVolumePrimary {
     /// ccv_primaries_x[ c ] — CIE 1931 x, units of 0.00002.
     pub x: i32,
@@ -3400,6 +3447,7 @@ pub struct ContentColourVolumePrimary {
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ContentColourVolume {
     /// ccv_cancel_flag. When `true`, cancels persistence of any prior
     /// content colour volume SEI message and no further fields follow.
@@ -3409,6 +3457,7 @@ pub struct ContentColourVolume {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ContentColourVolumeBody {
     /// ccv_persistence_flag.
     pub persistence_flag: bool,
@@ -3526,6 +3575,7 @@ pub fn parse_content_colour_volume(payload: &[u8]) -> Result<ContentColourVolume
 /// reconstructed picture. Present only when
 /// `colour_remap_video_signal_info_present_flag == 1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ColourRemapVideoSignalInfo {
     /// colour_remap_full_range_flag — E.2.1 `video_full_range_flag`
     /// semantics, applied to the remapped picture.
@@ -3541,6 +3591,7 @@ pub struct ColourRemapVideoSignalInfo {
 /// One (coded, target) pivot point of a piece-wise linear LUT, for one
 /// colour component. Used for both the pre-LUT and the post-LUT.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ColourRemapLutEntry {
     /// `pre_lut_coded_value` / `post_lut_coded_value`.
     pub coded_value: u32,
@@ -3551,6 +3602,7 @@ pub struct ColourRemapLutEntry {
 /// The 3×3 colour-remapping matrix (§D.2.30). Present only when
 /// `colour_remap_matrix_present_flag == 1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ColourRemapMatrix {
     /// log2_matrix_denom — base-2 log of the shared denominator, 0..=15.
     pub log2_matrix_denom: u8,
@@ -3596,6 +3648,7 @@ pub struct ColourRemapMatrix {
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ColourRemappingInfo {
     /// colour_remap_id — identifying number, 0..=2^32 - 2.
     pub colour_remap_id: u32,
@@ -3607,6 +3660,7 @@ pub struct ColourRemappingInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ColourRemappingInfoBody {
     /// colour_remap_repetition_period — 0..=16384.
     pub repetition_period: u32,
@@ -3785,6 +3839,7 @@ pub fn parse_colour_remapping_info(payload: &[u8]) -> Result<ColourRemappingInfo
 /// }
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AmbientViewingEnvironment {
     pub ambient_illuminance: u32,
     pub ambient_light_x: u16,
@@ -3840,6 +3895,7 @@ pub fn parse_ambient_viewing_environment(
 /// }
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EquirectangularProjection {
     pub cancel_flag: bool,
     /// Present only when `cancel_flag` is false.
@@ -3912,6 +3968,7 @@ pub fn parse_equirectangular_projection(
 /// }
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct CubemapProjection {
     pub cancel_flag: bool,
     /// Present only when `cancel_flag` is false.
@@ -3956,6 +4013,7 @@ pub fn parse_cubemap_projection(payload: &[u8]) -> Result<CubemapProjection, Sei
 /// * yaw, roll  ∈ [−180·2^16, 180·2^16 − 1]   (i.e. −11_796_480..=11_796_479)
 /// * pitch     ∈ [−90·2^16, 90·2^16]          (i.e. −5_898_240..=5_898_240)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SphereRotation {
     pub cancel_flag: bool,
     /// Present only when `cancel_flag` is false.
@@ -4068,6 +4126,7 @@ pub fn parse_sphere_rotation(payload: &[u8]) -> Result<SphereRotation, SeiError>
 /// guard-band dimensions shall be greater than 0. The `rwp_reserved_*`
 /// and `gb_type` reserved values are read and ignored.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RegionWisePacking {
     pub cancel_flag: bool,
     /// Present only when `cancel_flag` is false.
@@ -4090,6 +4149,7 @@ pub struct RegionWisePacking {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PackedRegion {
     /// Rotation/mirroring mapping packed → projected (Table D-11, 0..=7).
     pub transform_type: u8,
@@ -4108,6 +4168,7 @@ pub struct PackedRegion {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct GuardBand {
     pub left_gb_width: u8,
     pub right_gb_width: u8,
@@ -4263,6 +4324,7 @@ pub fn parse_regionwise_packing(payload: &[u8]) -> Result<RegionWisePacking, Sei
 /// Per the same clause, `omni_viewport_id` values 512..=1023 are
 /// reserved; we surface them verbatim and leave handling to callers.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct OmniViewport {
     pub viewport_id: u16,
     pub cancel_flag: bool,
@@ -4275,6 +4337,7 @@ pub struct OmniViewport {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct OmniViewportEntry {
     pub azimuth_centre: i32,
     pub elevation_centre: i32,
@@ -4378,6 +4441,7 @@ pub fn parse_omni_viewport(payload: &[u8]) -> Result<OmniViewport, SeiError> {
 /// `sub_layer_num_units_in_shutter_interval[sii_sub_layer_idx] /
 /// sii_time_scale`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ShutterIntervalInfo {
     /// Shutter-interval temporal sub-layer index of the current picture.
     pub sub_layer_idx: u32,
@@ -4386,6 +4450,7 @@ pub struct ShutterIntervalInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ShutterIntervalInfoBody {
     /// True when the syntax elements `sii_time_scale`,
     /// `fixed_shutter_interval_within_cvs_flag`, and the trailing
@@ -4396,6 +4461,7 @@ pub struct ShutterIntervalInfoBody {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ShutterIntervalSchedule {
     /// Time-base for all `*_num_units_in_shutter_interval` values.
     /// Per §D.2.38 this is the count of time units in one second; e.g.
@@ -4407,6 +4473,7 @@ pub struct ShutterIntervalSchedule {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ShutterIntervalKind {
     /// `fixed_shutter_interval_within_cvs_flag == 1` — one constant
     /// shutter interval for every picture in the CVS. The picture's
@@ -4503,11 +4570,13 @@ pub fn parse_shutter_interval_info(payload: &[u8]) -> Result<ShutterIntervalInfo
 /// verbatim so callers honouring §D.2.36's "Decoders shall allow ...
 /// shall ignore" rule can route them through `Description::Reserved`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SeiManifest {
     pub entries: Vec<SeiManifestEntry>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SeiManifestEntry {
     pub payload_type: u16,
     pub description: SeiManifestDescription,
@@ -4515,6 +4584,7 @@ pub struct SeiManifestEntry {
 
 /// Table D-12 — `manifest_sei_description[ i ]` values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SeiManifestDescription {
     /// 0 — No SEI message of this type is expected in the CVS.
     NotExpected,
@@ -4605,12 +4675,14 @@ pub fn parse_sei_manifest(payload: &[u8]) -> Result<SeiManifest, SeiError> {
 /// the byte-alignment fill is unconditionally `1`-bits per §D.1.37
 /// (verified by `parse_sei_prefix_indication`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SeiPrefixIndication {
     pub prefix_sei_payload_type: u16,
     pub indications: Vec<SeiPrefixIndicationEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SeiPrefixIndicationEntry {
     /// `num_bits_in_prefix_indication_minus1[ i ] + 1` — the number of
     /// `sei_prefix_data_bit[ i ][ j ]` bits stored in `data`. The
@@ -4708,6 +4780,7 @@ pub fn parse_sei_prefix_indication(payload: &[u8]) -> Result<SeiPrefixIndication
 /// inspection and logging without affecting decode of the main
 /// (`view_id == 0`) sub-bitstream.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MultiviewViewPosition {
     /// `view_position[i]`, one entry per view. The vector length is
     /// `num_views_minus1 + 1`, bounded at 1024 by the §G.13.2.10 range
@@ -4744,6 +4817,7 @@ pub struct MultiviewViewPosition {
 /// Constraints — §G.13.2.4: `0 <= max_disparity <= 1023`. Values
 /// outside this range surface as `MultiviewSceneInfoMaxDisparityOutOfRange`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MultiviewSceneInfo {
     /// `max_disparity` in units of luma samples, capped at 1023 by
     /// the §G.13.2.4 range check that runs before the value is
@@ -4813,6 +4887,7 @@ pub fn parse_multiview_scene_info(payload: &[u8]) -> Result<MultiviewSceneInfo, 
 /// the count field alone (the §D.2.20 oom-1bf45ba3 fix in round 177
 /// was a structurally identical issue).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct OperationPointNotPresent {
     /// `operation_point_not_present_id[k]` list. Each entry is the
     /// 16-bit operation-point identifier that is being declared as
@@ -4872,6 +4947,7 @@ pub fn parse_operation_point_not_present(
 /// inter-view reference by the coded view component with `VOIdx == i`
 /// from the access unit this SEI message is associated with onward.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub struct ViewDependencyChangeView {
     /// `anchor_ref_l0_flag[i][j]` — one bit per `num_anchor_refs_l0[i]`
     /// inter-view reference. Empty when `anchor_update_flag == 0`.
@@ -4894,6 +4970,7 @@ pub struct ViewDependencyChangeView {
 /// `*_ref_lX_flag` arrays mark which of the SPS-declared inter-view
 /// references shall not be used from this access unit onward.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ViewDependencyChange {
     /// `seq_parameter_set_id` — identifies the MVC subset SPS whose
     /// inter-view dependency lists this message updates. Range
@@ -5030,6 +5107,7 @@ pub fn parse_view_dependency_change(
 /// `low_delay_hrd_flag`, `pic_struct_present_flag`), as restated by
 /// §G.13.2.9.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BaseViewTemporalHrdLayer {
     /// `sei_mvc_temporal_id[i]` u(3) — the `temporal_id` value of the
     /// i-th temporal sub-bitstream (§G.13.2.9).
@@ -5056,6 +5134,7 @@ pub struct BaseViewTemporalHrdLayer {
 /// single temporal sub-bitstream, present when
 /// `sei_mvc_timing_info_present_flag[i]` is 1 (§G.13.1.9).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BaseViewTemporalHrdTiming {
     /// `sei_mvc_num_units_in_tick[i]` u(32).
     pub num_units_in_tick: u32,
@@ -5074,6 +5153,7 @@ pub struct BaseViewTemporalHrdTiming {
 /// NAL/VCL HRD parameter sets without re-deriving them from the base
 /// view's own VUI, which describes only the full operation point.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BaseViewTemporalHrd {
     /// One entry per temporal sub-bitstream. Length =
     /// `num_of_temporal_layers_in_base_view_minus1 + 1`, which §G.13.2.9
@@ -5206,6 +5286,7 @@ pub fn parse_base_view_temporal_hrd(payload: &[u8]) -> Result<BaseViewTemporalHr
 ///   view_order_index and the non-required component's
 ///   view_order_index, both bounded above by 1023).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct NonRequiredViewComponent {
     /// One entry per target view component. There are
     /// `num_info_entries_minus1 + 1` entries total, capped at 1023 by
@@ -5216,6 +5297,7 @@ pub struct NonRequiredViewComponent {
 
 /// One target-view entry inside a `NonRequiredViewComponent` payload.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct NonRequiredViewComponentEntry {
     /// `view_order_index[i]` — view order index of the target view
     /// component. Bounded at 1..=1023 by the §G.13.2.6 range check.
@@ -5446,6 +5528,7 @@ pub fn parse_multiview_view_position(payload: &[u8]) -> Result<MultiviewViewPosi
 /// still be parsed for inspection and logging without affecting
 /// decode of the main (`view_id == 0`) sub-bitstream.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct MultiviewAcquisitionInfo {
     /// `num_views_minus1` — number of views in the CVS (minus one).
     /// Capped at 1023 (Annex G absolute) by the §G.13.2.5 range
@@ -5463,6 +5546,7 @@ pub struct MultiviewAcquisitionInfo {
 /// per-CVS camera entry; otherwise it carries one entry per view
 /// (`num_views_minus1 + 1` total).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct IntrinsicCameraParams {
     /// `intrinsic_params_equal_flag` — `true` if a single intrinsic
     /// set applies to every camera; `false` if a distinct set is
@@ -5489,6 +5573,7 @@ pub struct IntrinsicCameraParams {
 /// is a [`FloatComponent`] following the §G.13.2.5 floating-point
 /// encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct IntrinsicCamera {
     pub focal_length_x: FloatComponent,
     pub focal_length_y: FloatComponent,
@@ -5500,6 +5585,7 @@ pub struct IntrinsicCamera {
 /// §G.13.2.5 — extrinsic camera parameters block. Carries the 3×3
 /// rotation matrix and 3-vector translation per camera.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ExtrinsicCameraParams {
     /// `prec_rotation_param` (0..=31) — sets the truncation
     /// precision for `r[i][j][k]`.
@@ -5516,6 +5602,7 @@ pub struct ExtrinsicCameraParams {
 /// in 0-indexed form so `r[j_spec − 1][k_spec − 1]` is the
 /// (j_spec, k_spec) entry) and 3-vector translation `t[j]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ExtrinsicCamera {
     /// Rotation matrix entries. Spec 1-indexes `j, k ∈ {1, 2, 3}`;
     /// we store with `r[j_spec − 1][k_spec − 1]`.
@@ -5531,6 +5618,7 @@ pub struct ExtrinsicCamera {
 /// [`FloatComponent::to_f64`] helper reconstructs the IEEE-style
 /// scalar per Table G-3.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct FloatComponent {
     /// `sign` — `false` for the positive sign-bit value (`u(1) == 0`),
     /// `true` for the negative (`u(1) == 1`).
@@ -5783,6 +5871,7 @@ fn read_prec_ue(r: &mut BitReader<'_>, field: &'static str) -> Result<u8, SeiErr
 /// * `e == 0`     → `2^−(30 + v) * n`                    (denormal)
 /// * `e == 63`    → unspecified; we return `f64::NAN`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct UnsignedFloatComponent {
     /// `exponent` — `u(6)`, raw range `0..=63`. Value 63 is
     /// reserved (treated as "unspecified" per §H.13.2.4).
@@ -5858,6 +5947,7 @@ fn read_unsigned_float_component(
 /// proper stereo pair for the target screen width and viewing
 /// distance.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ThreeDimensionalReferenceDisplaysInfo {
     /// `prec_ref_baseline` (0..=31) — truncation exponent for
     /// `ref_baseline[i]`.
@@ -5881,6 +5971,7 @@ pub struct ThreeDimensionalReferenceDisplaysInfo {
 
 /// §H.13.2.4 — per-reference-display entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ReferenceDisplay {
     /// `ref_baseline[i]` — reference baseline distance, in the same
     /// units as the x component of the translation vector in the
@@ -6081,6 +6172,7 @@ pub fn parse_three_dimensional_reference_displays_info(
 /// The stored value is the raw bitstream value; [`DepthFloatComponent::to_f64`]
 /// reconstructs the scalar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DepthFloatComponent {
     /// `da_sign_flag` — `false` for positive (`u(1) == 0`), `true` for
     /// negative (`u(1) == 1`).
@@ -6155,6 +6247,7 @@ fn read_depth_float_component(r: &mut BitReader<'_>) -> Result<DepthFloatCompone
 /// one shared view (so `views` has length 1); otherwise it describes
 /// `num_views_minus1 + 1` views.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DepthRepresentationInfo {
     /// `all_views_equal_flag` (u(1)) — `true` when the parameters
     /// apply equally to every target view (`views` carries one shared
@@ -6270,6 +6363,7 @@ impl DepthRepresentationInfo {
 
 /// §H.13.2.3 — per-view depth representation parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DepthRepresentationView {
     /// `depth_info_view_id[i]` (ue(v), 0..=1023) — the `view_id` to
     /// which the rest of the entry applies. When the outer struct's
@@ -6533,6 +6627,7 @@ pub fn parse_depth_representation_info(
 ///   around §I.13.2.1 eq. (I-86) ambiguous (the window would overlap
 ///   itself), so the parser rejects it before storage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ConstrainedDepthParameterSetIdentifier {
     /// `max_dps_id` plus 1 specifies the maximum allowed
     /// `depth_range_parameter_set_id` value. Raw ue(v) value, bounded
@@ -6597,6 +6692,7 @@ pub fn parse_constrained_depth_parameter_set_identifier(
 /// views packed per Table H-4). Each optional sub-block is gated by its
 /// corresponding presence flag.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AlternativeDepthGvd {
     /// `num_constituent_views_gvd_minus1` (ue(v), 0..=3) — the number
     /// of constituent texture pictures packed into each non-base view
@@ -6642,6 +6738,7 @@ pub struct AlternativeDepthGvd {
 /// reserved value 127, explicit mantissa length `man_len_minus1 + 1`),
 /// so [`DepthFloatComponent`] is reused verbatim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AlternativeDepthZ {
     /// `zNear[i]` per eq. H-1 (`man_gvd_z_near` mantissa width is
     /// `man_len_gvd_z_near_minus1 + 1`).
@@ -6655,6 +6752,7 @@ pub struct AlternativeDepthZ {
 /// u(6) with reserved value 63, prec-derived mantissa width per eq.
 /// in §H.13.2.6), so [`FloatComponent`] is reused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AlternativeDepthCamera {
     /// `(focalLengthX, focalLengthY, principalPointX, principalPointY)`
     /// — `Some` iff `intrinsic_param_gvd_flag`.
@@ -6668,6 +6766,7 @@ pub struct AlternativeDepthCamera {
 
 /// §H.13.2.6 — per-camera intrinsic float quadruple.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AlternativeDepthIntrinsic {
     pub focal_length_x: FloatComponent,
     pub focal_length_y: FloatComponent,
@@ -6687,6 +6786,7 @@ pub struct AlternativeDepthIntrinsic {
 /// type we record the type and leave `gvd` as `None` (graceful ignore,
 /// not an error).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct AlternativeDepthInfo {
     /// `depth_type` (ue(v)). Conforming bitstreams use 0.
     pub depth_type: u32,
@@ -6882,6 +6982,7 @@ pub fn parse_alternative_depth_info(payload: &[u8]) -> Result<AlternativeDepthIn
 /// * `depth_grid_pos_{x,y}_dp` — u(4), 0..=15
 /// * `depth_grid_pos_{x,y}_sign_flag` — u(1), 0..=1
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DepthGridPosition {
     /// `depth_grid_pos_x_fp` — u(20). Raw fixed-point magnitude of
     /// the horizontal grid position.
@@ -6940,6 +7041,7 @@ fn read_depth_grid_position(r: &mut BitReader) -> Result<DepthGridPosition, SeiE
 /// Per-view depth grid position entry used by §H.13.1.7
 /// `depth_sampling_info` when `per_view_depth_grid_pos_flag == 1`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DepthSamplingViewEntry {
     /// `depth_grid_view_id[i]` — ue(v). The `view_id` value for which
     /// the following `depth_grid_position()` applies. Bounded 0..=1023
@@ -7004,6 +7106,7 @@ pub struct DepthSamplingViewEntry {
 ///   `num_views_minus1 ≤ 1023` in the Annex G/H SPS extensions) is
 ///   used as the anti-OOM cap before allocating the per-view vector.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DepthSamplingInfo {
     /// `dttsr_x_mul` — u(16), the horizontal depth/texture sample
     /// ratio numerator. The value 0 is reserved.
@@ -7150,6 +7253,7 @@ pub fn parse_depth_sampling_info(payload: &[u8]) -> Result<DepthSamplingInfo, Se
 ///   0..=`2^(offset_len_minus1 + 1) − 1` (up to the full u32 range).
 /// * `depth_disp_delay_offset_dp` — u(6), 0..=63.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DepthTimingOffset {
     /// `offset_len_minus1` — u(5). Plus 1 gives the bit width of
     /// `depth_disp_delay_offset_fp`.
@@ -7226,6 +7330,7 @@ fn read_depth_timing_offset(r: &mut BitReader) -> Result<DepthTimingOffset, SeiE
 ///   under an unknown (0) value is rejected with
 ///   [`SeiError::DepthTimingNumDepthViewsUnknown`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DepthTiming {
     /// `per_view_depth_timing_flag` — u(1). When `true`, `offsets`
     /// carries one entry per depth view in ascending view order index

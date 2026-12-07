@@ -8,6 +8,7 @@
 //! macroblocks, (b) decode in this crate's decoder to exactly the
 //! encoder's reconstruction on every plane, and (c) decode to the same
 //! samples in a black-box decoder binary when one is installed.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase, VideoFrame};
@@ -74,13 +75,7 @@ fn encode_gop(fmt: u32, cabac: bool, transform_8x8: bool, qp: i32) -> Gop {
     // The chroma planes keep the still picture's content: the luma
     // vectors then leave chroma residual to code.
     let (u1, v1) = (u0.clone(), v0.clone());
-    let frame = |y, u, v| YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y,
-        u,
-        v,
-    };
+    let frame = |y, u, v| YuvFrame::new(W as u32, H as u32, y, u, v);
     let cfg = EncoderConfig::new(W as u32, H as u32)
         .with_chroma_format_idc(fmt)
         .with_profile_idc(match fmt {
@@ -317,13 +312,7 @@ fn cabac_b_after_p8x8_anchor() {
             let (u0, v0) = (texture(cw, ch, 2), texture(cw, ch, 3));
             let y2 = half_motion(&y0, W, H, 4);
             let y1 = half_motion(&y0, W, H, 2);
-            let frame = |y, u, v| YuvFrame {
-                width: W as u32,
-                height: H as u32,
-                y,
-                u,
-                v,
-            };
+            let frame = |y, u, v| YuvFrame::new(W as u32, H as u32, y, u, v);
             let cfg = EncoderConfig::new(W as u32, H as u32)
                 .with_chroma_format_idc(fmt)
                 .with_profile_idc(match fmt {

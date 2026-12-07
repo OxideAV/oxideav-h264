@@ -20,6 +20,7 @@
 //!
 //! Any deviation from the spec's §8.6 arithmetic in ANY of the three
 //! paths (or in the SP/SI deblock strengths) breaks the byte equality.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};

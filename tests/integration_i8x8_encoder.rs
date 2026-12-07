@@ -18,6 +18,7 @@
 //!   * **Black-box interop**: an independent reference decoder binary
 //!     reproduces the same recon bit-exactly.
 //!   * Fidelity: recon PSNR-Y vs the source is sane for QP 26.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase, VideoFrame};
@@ -60,13 +61,7 @@ fn make_source() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 
 fn encode_i8x8() -> oxideav_h264::encoder::EncodedIdr {
     let (y, u, v) = make_source();
-    let frame = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(W as u32, H as u32, &y, &u, &v);
     let cfg = EncoderConfig::new(W as u32, H as u32).with_transform_8x8(true);
     Encoder::new(cfg).encode_idr(&frame)
 }
@@ -235,13 +230,7 @@ fn i8x8_adaptive_rdo_selects_8x8_on_textured_content_and_roundtrips() {
 #[test]
 fn i8x8_disabled_encoder_reports_zero_8x8_mbs() {
     let (y, u, v) = make_source();
-    let frame = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(W as u32, H as u32, &y, &u, &v);
     let idr = Encoder::new(EncoderConfig::new(W as u32, H as u32)).encode_idr(&frame);
     assert_eq!(idr.i8x8_mb_count, 0);
 }
@@ -269,20 +258,8 @@ fn i8x8_p_slice_inter_8x8_transform_roundtrips_bit_exact() {
 
     let (y0, u0, v0) = make_source();
     let (y1, u1, v1) = make_p_source();
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W as u32, H as u32, &y1, &u1, &v1);
     let cfg = EncoderConfig::new(W as u32, H as u32)
         .with_transform_8x8(true)
         .with_intra_in_inter(false);
@@ -373,27 +350,9 @@ fn i8x8_b_slice_gop_codes_second_gate_flag_and_roundtrips() {
         let n = ((k as u32).wrapping_mul(2654435761) >> 27) & 7;
         y1[k] = (blend + n).min(235) as u8;
     }
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y1,
-        u: &u0,
-        v: &v0,
-    };
-    let f2 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y2,
-        u: &u2,
-        v: &v2,
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W as u32, H as u32, &y1, &u0, &v0);
+    let f2 = YuvFrame::new(W as u32, H as u32, &y2, &u2, &v2);
     let cfg = EncoderConfig::new(W as u32, H as u32)
         .with_transform_8x8(true)
         .with_profile_idc(100)
@@ -512,13 +471,7 @@ fn make_source_422() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 #[test]
 fn i8x8_422_idr_selects_8x8_and_roundtrips_bit_exact() {
     let (y, u, v) = make_source_422();
-    let frame = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(W as u32, H as u32, &y, &u, &v);
     let cfg = EncoderConfig::new(W as u32, H as u32)
         .with_profile_idc(122)
         .with_chroma_format_idc(2)
@@ -562,13 +515,7 @@ fn i8x8_422_idr_selects_8x8_and_roundtrips_bit_exact() {
 #[test]
 fn i8x8_422_idr_reference_decoder_interop() {
     let (y, u, v) = make_source_422();
-    let frame = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(W as u32, H as u32, &y, &u, &v);
     let cfg = EncoderConfig::new(W as u32, H as u32)
         .with_profile_idc(122)
         .with_chroma_format_idc(2)
@@ -647,13 +594,7 @@ fn make_source_444() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 #[test]
 fn i8x8_444_idr_mixed_rdo_roundtrips_bit_exact() {
     let (y, u, v) = make_source_444();
-    let frame = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(W as u32, H as u32, &y, &u, &v);
     let cfg = EncoderConfig::new(W as u32, H as u32)
         .with_profile_idc(244)
         .with_chroma_format_idc(3)
@@ -702,13 +643,7 @@ fn i8x8_444_idr_mixed_rdo_roundtrips_bit_exact() {
 #[test]
 fn i8x8_444_idr_reference_decoder_interop() {
     let (y, u, v) = make_source_444();
-    let frame = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(W as u32, H as u32, &y, &u, &v);
     let cfg = EncoderConfig::new(W as u32, H as u32)
         .with_profile_idc(244)
         .with_chroma_format_idc(3)

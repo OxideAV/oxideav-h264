@@ -23,6 +23,7 @@
 //! Path resolution mirrors the sibling integration tests: use
 //! `OXIDEAV_SAMPLES_H264_FOREMAN` or the hardcoded author default;
 //! skip if neither exists.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};

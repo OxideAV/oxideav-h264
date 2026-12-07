@@ -8,6 +8,7 @@
 //! row (macroblocks 3..5 of rows 0..2), with I_NxN / I_16x16 macroblocks
 //! between them. The `.yuv` is the picture as a black-box reference decoder
 //! outputs it (planar 4:2:0), which for a lossless stream is the source.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};

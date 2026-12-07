@@ -18,6 +18,7 @@
 //!     the 8x8-transform internal-edge skip).
 //!   * **Black-box interop**: an independent reference decoder binary
 //!     reproduces the same recon bit-exactly.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase, VideoFrame};
@@ -59,13 +60,7 @@ fn make_source() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 
 fn encode_i8x8_cabac() -> oxideav_h264::encoder::EncodedIdr {
     let (y, u, v) = make_source();
-    let frame = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(W as u32, H as u32, &y, &u, &v);
     let cfg = EncoderConfig::new(W as u32, H as u32)
         .with_cabac(true)
         .with_profile_idc(100)
@@ -164,13 +159,7 @@ fn i8x8_cabac_idr_selects_8x8_and_roundtrips_bit_exact() {
 #[test]
 fn i8x8_cabac_idr_without_flag_never_codes_8x8() {
     let (y, u, v) = make_source();
-    let frame = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(W as u32, H as u32, &y, &u, &v);
     let cfg = EncoderConfig::new(W as u32, H as u32)
         .with_cabac(true)
         .with_profile_idc(100);
@@ -199,20 +188,8 @@ fn i8x8_cabac_p_slice_second_gate_flag_roundtrips_bit_exact() {
 
     let (y0, u0, v0) = make_source();
     let (y1, u1, v1) = make_p_source();
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W as u32, H as u32, &y1, &u1, &v1);
     let cfg = EncoderConfig::new(W as u32, H as u32)
         .with_cabac(true)
         .with_profile_idc(100)
@@ -311,27 +288,9 @@ fn i8x8_cabac_b_slice_gop_second_gate_flag_roundtrips_bit_exact() {
         let ramp = ((k % W) / 4) as u32;
         *out = (blend + ramp).min(235) as u8;
     }
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y1,
-        u: &u0,
-        v: &v0,
-    };
-    let f2 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y2,
-        u: &u2,
-        v: &v2,
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W as u32, H as u32, &y1, &u0, &v0);
+    let f2 = YuvFrame::new(W as u32, H as u32, &y2, &u2, &v2);
     let cfg = EncoderConfig::new(W as u32, H as u32)
         .with_cabac(true)
         .with_profile_idc(100)

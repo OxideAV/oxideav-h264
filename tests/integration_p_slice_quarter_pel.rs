@@ -15,6 +15,7 @@
 //! The roundtrip half (decode → compare-against-encoder-recon) re-
 //! exercises the encoder/decoder lockstep on quarter-pel MVs end to
 //! end. ffmpeg interop confirms the bitstream is conformant.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};
@@ -78,20 +79,8 @@ fn psnr(orig: &[u8], recon: &[u8]) -> f64 {
 fn round18_quarter_pel_p_slice_high_psnr() {
     let (y0, u0, v0) = make_idr_ramp();
     let (y1, u1, v1) = make_p_quarter_pel_shift_right();
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W as u32, H as u32, &y1, &u1, &v1);
     let cfg = EncoderConfig::new(W as u32, H as u32);
     let enc = Encoder::new(cfg);
     let idr = enc.encode_idr(&f0);
@@ -175,20 +164,8 @@ fn round18_quarter_pel_ffmpeg_interop() {
     }
     let (y0, u0, v0) = make_idr_ramp();
     let (y1, u1, v1) = make_p_quarter_pel_shift_right();
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W as u32, H as u32, &y1, &u1, &v1);
     let cfg = EncoderConfig::new(W as u32, H as u32);
     let enc = Encoder::new(cfg);
     let idr = enc.encode_idr(&f0);

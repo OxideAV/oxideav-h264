@@ -14,6 +14,7 @@
 //! oracle) and requires the output frames to match the encoder's local
 //! recon **bit-exactly**; `ffmpeg_check` re-verifies against a stock
 //! black-box reference decoder binary.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};

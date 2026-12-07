@@ -11,6 +11,7 @@
 //! (CABAC residual binarisation). The trellis is informative — the
 //! decoder reads the same `Intra16x16AC` block-cat syntax tree
 //! regardless of which path produced the levels.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};
@@ -56,13 +57,7 @@ fn encode_idr(qp: i32, trellis_intra: bool) -> (Vec<u8>, Vec<u8>, f64) {
     let u = vec![128u8; (w / 2) * (h / 2)];
     let v = vec![128u8; (w / 2) * (h / 2)];
 
-    let f = YuvFrame {
-        width: w as u32,
-        height: h as u32,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let f = YuvFrame::new(w as u32, h as u32, &y, &u, &v);
 
     let mut cfg = EncoderConfig::new(w as u32, h as u32);
     cfg.cabac = true;

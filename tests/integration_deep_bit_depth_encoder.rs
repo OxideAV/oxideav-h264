@@ -8,6 +8,7 @@
 //! at a PSNR consistent with the QP at that depth — so the deep
 //! quantiser scale (`QP′ = QP + QpBdOffset`) is genuinely right, not
 //! merely self-consistent.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};

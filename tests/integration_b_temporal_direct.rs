@@ -29,6 +29,7 @@
 //! selection — Table 8-6), §8.4.1.2.3 (eq. 8-191 MapColToList0,
 //! eq. 8-192 refIdxL1, eq. 8-195/8-196 long-term shortcut, eq.
 //! 8-197..8-200 DistScaleFactor scaling, eq. 8-201/8-202 td/tb).
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};
@@ -78,13 +79,7 @@ fn round24_temporal_direct_slice_header_signals_temporal() {
     cfg.direct_temporal_mv_pred = true; // round-24 switch
     let enc = Encoder::new(cfg);
 
-    let f = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let f = YuvFrame::new(W as u32, H as u32, &y, &u, &v);
 
     let idr = enc.encode_idr(&f);
     let p = enc.encode_p(&f, &EncodedFrameRef::from(&idr), 1, 4);
@@ -215,13 +210,7 @@ fn make_translating_frame(disp_idx: usize) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 }
 
 fn yuv<'a>(y: &'a [u8], u: &'a [u8], v: &'a [u8]) -> YuvFrame<'a> {
-    YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y,
-        u,
-        v,
-    }
+    YuvFrame::new(W as u32, H as u32, y, u, v)
 }
 
 #[test]

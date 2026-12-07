@@ -6,6 +6,7 @@
 //! own reconstruction) and byte-exactly in a black-box reference
 //! decoder; I_NxN must actually be chosen, and at equal QP it must
 //! not cost more bytes at lower quality than Intra_16x16 alone.
+#![cfg(feature = "registry")]
 
 use oxideav_core::{CodecId, CodecParameters, Frame, Packet, TimeBase};
 use oxideav_h264::encoder::deep::{DeepConfig, DeepPictureKind, DeepSession};

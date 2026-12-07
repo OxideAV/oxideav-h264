@@ -1125,6 +1125,24 @@ opportunistically as the pieces they need go in. Nothing in the spec
 is considered out-of-scope forever — the table is a phasing plan, not
 a scope fence.
 
+## Stability
+
+The stable API is what `cargo doc` shows: registration, the decoder and
+encoder, the `avcc` / `es_demux` / `sei` modules. Structs and enums that
+may grow are `#[non_exhaustive]`, so new options, outputs and SEI
+syntax can land in minor releases; build inputs with their constructors.
+`#[doc(hidden)]` modules are internal and may change at any time.
+`oxideav-core` is a public dependency, re-exported as
+`oxideav_h264::oxideav_core`.
+
+## Cargo features
+
+- `registry` (default) — decoder, encoder and Annex B demuxer wired into
+  the `oxideav` registry through `oxideav-core`. Turn it off
+  (`default-features = false`) to use the standalone encoder, `avcc`
+  and `sei` APIs without `oxideav-core`.
+- `nightly` — `std::simd` code paths; needs a nightly toolchain.
+
 ## License
 
 MIT — see `LICENSE`.

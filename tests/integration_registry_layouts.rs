@@ -8,6 +8,7 @@
 //! the lossy bound (exactly for `lossless=true`), and a black-box
 //! reference decoder run as an opaque process decodes the same bytes
 //! byte-identically to ours.
+#![cfg(feature = "registry")]
 
 use oxideav_core::{
     CodecId, CodecParameters, Error, Frame, Packet, PixelFormat, Rational, VideoFrame, VideoPlane,

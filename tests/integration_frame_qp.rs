@@ -10,6 +10,7 @@
 //!   byte-exactly for every frame;
 //! * a black-box reference decoder (when present) produces the same
 //!   planes byte-exactly.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase, VideoFrame};
@@ -142,27 +143,9 @@ fn cavlc_per_frame_qp_roundtrip() {
     let (y0, u0, v0) = make_frame(0);
     let (y1, u1, v1) = make_frame(1);
     let (y2, u2, v2) = make_frame(2);
-    let f0 = YuvFrame {
-        width: W,
-        height: H,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W,
-        height: H,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
-    let f2 = YuvFrame {
-        width: W,
-        height: H,
-        y: &y2,
-        u: &u2,
-        v: &v2,
-    };
+    let f0 = YuvFrame::new(W, H, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W, H, &y1, &u1, &v1);
+    let f2 = YuvFrame::new(W, H, &y2, &u2, &v2);
 
     // IDR far above the PPS QP, P frames stepping down.
     let idr = enc.encode_idr_with_qp(&f0, 38);
@@ -205,37 +188,16 @@ fn cabac_per_frame_qp_roundtrip() {
     let (y1, u1, v1) = make_frame(1);
     let (y2, u2, v2) = make_frame(2);
 
-    let idr = enc.encode_idr_cabac_with_qp(
-        &YuvFrame {
-            width: W,
-            height: H,
-            y: &y0,
-            u: &u0,
-            v: &v0,
-        },
-        40,
-    );
+    let idr = enc.encode_idr_cabac_with_qp(&YuvFrame::new(W, H, &y0, &u0, &v0), 40);
     let p1 = enc.encode_p_cabac_with_qp(
-        &YuvFrame {
-            width: W,
-            height: H,
-            y: &y1,
-            u: &u1,
-            v: &v1,
-        },
+        &YuvFrame::new(W, H, &y1, &u1, &v1),
         &EncodedFrameRef::from(&idr),
         1,
         2,
         30,
     );
     let p2 = enc.encode_p_cabac_with_qp(
-        &YuvFrame {
-            width: W,
-            height: H,
-            y: &y2,
-            u: &u2,
-            v: &v2,
-        },
+        &YuvFrame::new(W, H, &y2, &u2, &v2),
         &EncodedFrameRef::from(&p1),
         2,
         4,
@@ -272,13 +234,7 @@ fn frame_qp_actually_changes_rate() {
     let cfg = EncoderConfig::new(W, H);
     let enc = Encoder::new(cfg);
     let (y0, u0, v0) = make_frame(0);
-    let frame = YuvFrame {
-        width: W,
-        height: H,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
+    let frame = YuvFrame::new(W, H, &y0, &u0, &v0);
     let hi = enc.encode_idr_with_qp(&frame, 20);
     let lo = enc.encode_idr_with_qp(&frame, 44);
     assert!(

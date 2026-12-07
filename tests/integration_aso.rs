@@ -14,6 +14,7 @@
 //! 3-slice all-I_PCM picture decode byte-identically under every
 //! rotation of their slice order, and the in-order form byte-matches
 //! a black-box reference decoder.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};

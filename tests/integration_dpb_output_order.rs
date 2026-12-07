@@ -16,6 +16,7 @@
 //! Spec references:
 //!   * §C.2.2 — "Storage and output of decoded pictures"
 //!   * §C.4   — "Bumping process" / output timing
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Error};

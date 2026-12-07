@@ -31,6 +31,7 @@
 //!   is an Intra_4x4 field macroblock — §8.3.2.1 eq. 8-72 takes
 //!   Intra4x4PredMode[luma8x8BlkIdxA * 4 + 3] (n = 3) for luma8x8BlkIdx 2;
 //!   the mode then propagates into the field pair below.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, ExecutionContext, Frame, Packet, TimeBase};

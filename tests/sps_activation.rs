@@ -9,6 +9,7 @@
 //! three, SPS id 0 in both): the 128x96 stream's SPS, PPS and first IDR, then
 //! the 160x96 stream's SPS and PPS and its first P picture (frame_num 1, so
 //! the frame_num rules pass it), then the 160x96 stream from its first IDR.
+#![cfg(feature = "registry")]
 
 use oxideav_core::{CodecId, Decoder, ExecutionContext, Frame, Packet, TimeBase};
 use oxideav_h264::h264_decoder::H264CodecDecoder;

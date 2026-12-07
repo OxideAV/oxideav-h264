@@ -8,6 +8,7 @@
 //! primary data only, the decoder must produce the SAME output
 //! whether or not redundant slices (with deliberately DIFFERENT
 //! coded content) are present in the stream.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};

@@ -25,6 +25,7 @@
 //!        -x264-params keyint=1:scenecut=0:tff=1:interlaced=1 \
 //!        -pix_fmt yuv420p tests/fixtures/mbaff_iframe_128x96.h264
 //! ```
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};

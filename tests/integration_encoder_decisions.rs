@@ -8,6 +8,7 @@
 //!   `i_qp_offset`) are validated;
 //! * option keys of a foreign namespace (container track records a
 //!   pipeline forwards) are not an error, unknown keys of our own are.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{

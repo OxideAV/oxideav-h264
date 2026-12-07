@@ -19,6 +19,7 @@
 //! (inverse transform). The trellis is informative — the decoder is
 //! unchanged because the bitstream syntax it consumes is identical to
 //! the open-loop path.
+#![cfg(feature = "registry")]
 
 use oxideav_h264::encoder::{EncodedFrameRef, Encoder, EncoderConfig, YuvFrame};
 
@@ -79,27 +80,9 @@ fn encode_textured_gop_mode(qp: i32, trellis: bool, full: bool) -> (usize, usize
     let u = vec![128u8; (w / 2) * (h / 2)];
     let v = vec![128u8; (w / 2) * (h / 2)];
 
-    let f0 = YuvFrame {
-        width: w as u32,
-        height: h as u32,
-        y: &y0,
-        u: &u,
-        v: &v,
-    };
-    let f1 = YuvFrame {
-        width: w as u32,
-        height: h as u32,
-        y: &y1,
-        u: &u,
-        v: &v,
-    };
-    let fb = YuvFrame {
-        width: w as u32,
-        height: h as u32,
-        y: &yb,
-        u: &u,
-        v: &v,
-    };
+    let f0 = YuvFrame::new(w as u32, h as u32, &y0, &u, &v);
+    let f1 = YuvFrame::new(w as u32, h as u32, &y1, &u, &v);
+    let fb = YuvFrame::new(w as u32, h as u32, &yb, &u, &v);
 
     let mut cfg = EncoderConfig::new(w as u32, h as u32);
     cfg.cabac = true;
@@ -245,27 +228,9 @@ fn round49_trellis_quant_self_roundtrip_bit_equivalent() {
     let u = vec![128u8; (w / 2) * (h / 2)];
     let v = vec![128u8; (w / 2) * (h / 2)];
 
-    let f0 = YuvFrame {
-        width: w as u32,
-        height: h as u32,
-        y: &y0,
-        u: &u,
-        v: &v,
-    };
-    let f1 = YuvFrame {
-        width: w as u32,
-        height: h as u32,
-        y: &y1,
-        u: &u,
-        v: &v,
-    };
-    let fb = YuvFrame {
-        width: w as u32,
-        height: h as u32,
-        y: &yb,
-        u: &u,
-        v: &v,
-    };
+    let f0 = YuvFrame::new(w as u32, h as u32, &y0, &u, &v);
+    let f1 = YuvFrame::new(w as u32, h as u32, &y1, &u, &v);
+    let fb = YuvFrame::new(w as u32, h as u32, &yb, &u, &v);
 
     let mut cfg = EncoderConfig::new(w as u32, h as u32);
     cfg.cabac = true;

@@ -14,6 +14,7 @@
 //!    inverse, so the emitted stream must reproduce the recon
 //!    bit-exactly through BOTH our decoder and the black-box
 //!    reference decoder — across I_16x16, I_4x4 and I_8x8 MBs.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase, VideoFrame};
@@ -60,13 +61,7 @@ fn make_source() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 
 fn encode(mode: ScalingMatrixMode, transform_8x8: bool) -> oxideav_h264::encoder::EncodedIdr {
     let (y, u, v) = make_source();
-    let frame = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(W as u32, H as u32, &y, &u, &v);
     let cfg = EncoderConfig::new(W as u32, H as u32)
         .with_scaling_matrix(mode)
         .with_transform_8x8(transform_8x8)
@@ -287,12 +282,7 @@ fn custom_lists() -> CustomScalingLists {
         intra8[j] = 10 + (j as i32); // 10..73
         inter8[j] = 12 + (j as i32) / 2; // 12..43
     }
-    CustomScalingLists {
-        intra4,
-        inter4,
-        intra8,
-        inter8,
-    }
+    CustomScalingLists::new(intra4, inter4, intra8, inter8)
 }
 
 fn encode_custom(
@@ -300,13 +290,7 @@ fn encode_custom(
     transform_8x8: bool,
 ) -> oxideav_h264::encoder::EncodedIdr {
     let (y, u, v) = make_source();
-    let frame = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(W as u32, H as u32, &y, &u, &v);
     let cfg = EncoderConfig::new(W as u32, H as u32)
         .with_scaling_matrix(mode)
         .with_transform_8x8(transform_8x8)
@@ -440,10 +424,8 @@ fn custom_list_delta_scale_wraps_through_parser() {
         // must wrap into the -128..=127 delta_scale range.
         *v = if j % 2 == 0 { 250 } else { 6 };
     }
-    let lists = CustomScalingLists {
-        intra4,
-        ..custom_lists()
-    };
+    let mut lists = custom_lists();
+    lists.intra4 = intra4;
     let idr = encode_custom(ScalingMatrixMode::SeqCustom(lists), false);
     for nal in AnnexBSplitter::new(&idr.annex_b) {
         let unit = parse_nal_unit(nal).expect("parse NAL");

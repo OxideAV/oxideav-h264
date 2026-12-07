@@ -14,6 +14,7 @@
 //!   present);
 //! * the adapted frame lands measurably closer to the budget than
 //!   the flat-QP encode of the same picture.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase, VideoFrame};
@@ -136,20 +137,8 @@ fn run_cliff(base_qp: i32, budget_bits: u64) -> CliffRun {
     let enc = Encoder::new(EncoderConfig::new(W, H));
     let (y0, u0, v0) = make_cliff_frame(0);
     let (y1, u1, v1) = make_cliff_frame(1);
-    let f0 = YuvFrame {
-        width: W,
-        height: H,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W,
-        height: H,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
+    let f0 = YuvFrame::new(W, H, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W, H, &y1, &u1, &v1);
 
     let idr = enc.encode_idr_with_qp(&f0, base_qp);
     let r = EncodedFrameRef::from(&idr);
@@ -242,13 +231,7 @@ fn skip_runs_across_qp_rows_stay_consistent() {
     // encoder's deblock chain. Byte-exact roundtrip proves it.
     let enc = Encoder::new(EncoderConfig::new(W, H));
     let (y0, u0, v0) = make_cliff_frame(0);
-    let f0 = YuvFrame {
-        width: W,
-        height: H,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
+    let f0 = YuvFrame::new(W, H, &y0, &u0, &v0);
     let idr = enc.encode_idr_with_qp(&f0, 30);
     let r = EncodedFrameRef::from(&idr);
     // Same frame again → skips; absurdly tight budget.

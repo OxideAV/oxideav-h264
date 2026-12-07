@@ -9,6 +9,7 @@
 //! partitioned form and require identical reconstruction — any
 //! mis-routing of a single read between the three bitstreams
 //! desynchronises CAVLC immediately.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};

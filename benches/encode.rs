@@ -110,13 +110,7 @@ fn yuv422_src_bytes(w: usize, h: usize) -> u64 {
 fn encode_idr_once(w: u32, h: u32, src: &(Vec<u8>, Vec<u8>, Vec<u8>)) -> usize {
     let cfg = EncoderConfig::new(w, h);
     let enc = Encoder::new(cfg);
-    let out = enc.encode_idr(&YuvFrame {
-        width: w,
-        height: h,
-        y: &src.0,
-        u: &src.1,
-        v: &src.2,
-    });
+    let out = enc.encode_idr(&YuvFrame::new(w, h, &src.0, &src.1, &src.2));
     out.annex_b.len()
 }
 
@@ -130,13 +124,7 @@ fn encode_idr_plus_p_once(
     cfg.max_num_ref_frames = 1;
     let enc = Encoder::new(cfg);
 
-    let idr = enc.encode_idr(&YuvFrame {
-        width: w,
-        height: h,
-        y: &idr_src.0,
-        u: &idr_src.1,
-        v: &idr_src.2,
-    });
+    let idr = enc.encode_idr(&YuvFrame::new(w, h, &idr_src.0, &idr_src.1, &idr_src.2));
     let mut bytes = idr.annex_b.len();
 
     // Keep prior `EncodedP`s alive so their borrows are valid across
@@ -146,13 +134,7 @@ fn encode_idr_plus_p_once(
     let mut keep_alive: Vec<oxideav_h264::encoder::EncodedP> = Vec::new();
     for (k, src) in p_srcs.iter().enumerate() {
         let p = enc.encode_p(
-            &YuvFrame {
-                width: w,
-                height: h,
-                y: &src.0,
-                u: &src.1,
-                v: &src.2,
-            },
+            &YuvFrame::new(w, h, &src.0, &src.1, &src.2),
             &prev_ref,
             (k + 1) as u32,
             ((k + 1) * 2) as u32,
@@ -179,33 +161,15 @@ fn encode_idr_p_b_once(
     cfg.max_num_ref_frames = 2;
     let enc = Encoder::new(cfg);
 
-    let idr = enc.encode_idr(&YuvFrame {
-        width: w,
-        height: h,
-        y: &src_i.0,
-        u: &src_i.1,
-        v: &src_i.2,
-    });
+    let idr = enc.encode_idr(&YuvFrame::new(w, h, &src_i.0, &src_i.1, &src_i.2));
     let p = enc.encode_p(
-        &YuvFrame {
-            width: w,
-            height: h,
-            y: &src_p.0,
-            u: &src_p.1,
-            v: &src_p.2,
-        },
+        &YuvFrame::new(w, h, &src_p.0, &src_p.1, &src_p.2),
         &EncodedFrameRef::from(&idr),
         1,
         4,
     );
     let b = enc.encode_b(
-        &YuvFrame {
-            width: w,
-            height: h,
-            y: &src_b.0,
-            u: &src_b.1,
-            v: &src_b.2,
-        },
+        &YuvFrame::new(w, h, &src_b.0, &src_b.1, &src_b.2),
         &EncodedFrameRef::from(&idr),
         &EncodedFrameRef::from(&p),
         1,
@@ -219,13 +183,7 @@ fn encode_idr_cabac_once(w: u32, h: u32, src: &(Vec<u8>, Vec<u8>, Vec<u8>)) -> u
     cfg.profile_idc = 77; // Main — CABAC forbidden by Baseline (§A.2.1).
     cfg.cabac = true;
     let enc = Encoder::new(cfg);
-    let out = enc.encode_idr_cabac(&YuvFrame {
-        width: w,
-        height: h,
-        y: &src.0,
-        u: &src.1,
-        v: &src.2,
-    });
+    let out = enc.encode_idr_cabac(&YuvFrame::new(w, h, &src.0, &src.1, &src.2));
     out.annex_b.len()
 }
 
@@ -241,21 +199,9 @@ fn encode_idr_plus_p_cabac_once(
     cfg.max_num_ref_frames = 1;
     let enc = Encoder::new(cfg);
 
-    let idr = enc.encode_idr_cabac(&YuvFrame {
-        width: w,
-        height: h,
-        y: &idr_src.0,
-        u: &idr_src.1,
-        v: &idr_src.2,
-    });
+    let idr = enc.encode_idr_cabac(&YuvFrame::new(w, h, &idr_src.0, &idr_src.1, &idr_src.2));
     let p = enc.encode_p_cabac(
-        &YuvFrame {
-            width: w,
-            height: h,
-            y: &p_src.0,
-            u: &p_src.1,
-            v: &p_src.2,
-        },
+        &YuvFrame::new(w, h, &p_src.0, &p_src.1, &p_src.2),
         &EncodedFrameRef::from(&idr),
         1,
         2,
@@ -268,13 +214,7 @@ fn encode_idr_422_once(w: u32, h: u32, src: &(Vec<u8>, Vec<u8>, Vec<u8>)) -> usi
     cfg.profile_idc = 122; // High 4:2:2.
     cfg.chroma_format_idc = 2;
     let enc = Encoder::new(cfg);
-    let out = enc.encode_idr(&YuvFrame {
-        width: w,
-        height: h,
-        y: &src.0,
-        u: &src.1,
-        v: &src.2,
-    });
+    let out = enc.encode_idr(&YuvFrame::new(w, h, &src.0, &src.1, &src.2));
     out.annex_b.len()
 }
 

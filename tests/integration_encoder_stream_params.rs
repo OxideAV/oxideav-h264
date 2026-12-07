@@ -10,6 +10,7 @@
 //!
 //! The spliced product is decoded by the crate's decoder, which must
 //! announce each change with its own event at the same picture.
+#![cfg(feature = "registry")]
 
 use oxideav_core::{
     CodecId, CodecParameters, Decoder, Encoder, Error, Frame, Packet, PixelFormat, Rational,

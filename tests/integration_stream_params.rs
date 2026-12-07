@@ -14,6 +14,7 @@
 //!   cropping) → 80x46 10-bit → 80x46 4:2:2 8-bit → 64x48 4:2:0 8-bit,
 //!   10 frames each;
 //! * `splice_same_shape.h264` — two coded video sequences of one shape.
+#![cfg(feature = "registry")]
 
 use oxideav_core::{
     CodecId, CodecParameters, Decoder, ExecutionContext, Frame, OutputParamsWatch, Packet,

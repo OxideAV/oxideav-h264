@@ -25,6 +25,7 @@ use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
+#[cfg(feature = "registry")]
 use oxideav_core::VideoFrame;
 
 use crate::mc::PlaneSrc;
@@ -49,6 +50,7 @@ pub struct SharedPlanes {
     progress: Mutex<usize>,
     cond: Condvar,
     /// The §C.4 output frame, set when the whole picture is done.
+    #[cfg(feature = "registry")]
     output: Mutex<Option<VideoFrame>>,
     done: OnceLock<bool>,
     /// The picture's §8.4.1 motion, set once the job derived it (the
@@ -77,6 +79,7 @@ impl SharedPlanes {
             cr: mk(),
             progress: Mutex::new(0),
             cond: Condvar::new(),
+            #[cfg(feature = "registry")]
             output: Mutex::new(None),
             done: OnceLock::new(),
             motion: OnceLock::new(),
@@ -176,6 +179,7 @@ impl SharedPlanes {
     }
 
     /// Store the finished output frame and mark the picture done.
+    #[cfg(feature = "registry")]
     pub(crate) fn finish(&self, frame: Option<VideoFrame>) {
         *self.output.lock().unwrap_or_else(|e| e.into_inner()) = frame;
         let _ = self.done.set(true);
@@ -200,6 +204,7 @@ impl SharedPlanes {
     }
 
     /// Take the output frame (after [`Self::wait_done`]).
+    #[cfg(feature = "registry")]
     pub(crate) fn take_output(&self) -> Option<VideoFrame> {
         self.output.lock().unwrap_or_else(|e| e.into_inner()).take()
     }

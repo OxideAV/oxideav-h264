@@ -18,6 +18,7 @@
 //! Gates per (format × mode × entropy coder): IDR+P+B GOP bit-exact
 //! self-roundtrip AND byte-exact black-box reference-decoder
 //! cross-decode, plus a flat-vs-non-flat stream discriminator.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase, VideoFrame};
@@ -110,27 +111,9 @@ fn encode_gop(fmt: u32, cabac: bool, mode: ScalingMatrixMode, transform_8x8: boo
     let (y0, u0, v0) = make_frame0(fmt);
     let (y2, u2, v2) = make_frame_p(fmt);
     let (y1, u1, v1) = make_frame_b(fmt);
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
-    let f2 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y2,
-        u: &u2,
-        v: &v2,
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W as u32, H as u32, &y1, &u1, &v1);
+    let f2 = YuvFrame::new(W as u32, H as u32, &y2, &u2, &v2);
     let cfg = EncoderConfig::new(W as u32, H as u32)
         .with_cabac(cabac)
         .with_chroma_format_idc(fmt)
@@ -312,12 +295,7 @@ fn custom_lists() -> CustomScalingLists {
         intra8[k] = 12 + (k as i32) / 8;
         inter8[k] = 20 - (k as i32) / 8;
     }
-    CustomScalingLists {
-        intra4,
-        inter4,
-        intra8,
-        inter8,
-    }
+    CustomScalingLists::new(intra4, inter4, intra8, inter8)
 }
 
 #[test]

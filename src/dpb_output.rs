@@ -176,6 +176,53 @@ impl<P> DpbOutput<P> {
     }
 }
 
+/// Annex A Table A-1 — `MaxDpbMbs` per `level_idc`.
+///
+/// `level_idc` is the raw `u8` from §7.4.2.1.1; intermediate levels
+/// (e.g. 2.1) are encoded as `10 * <level>` so `21 → 2.1`.
+///
+/// **Level 1b disambiguation**: `level_idc == 11` is shared between
+/// Level 1.1 (MaxDpbMbs = 900) and Level 1b (MaxDpbMbs = 396, same as
+/// Level 1). The two are distinguished by `constraint_set3_flag`
+/// (§A.3.4.1) — when set, the stream signals Level 1b. For Baseline /
+/// Constrained Baseline the spec also allows `level_idc == 9` to mean
+/// Level 1b directly; we honour that path too.
+///
+/// Unknown `level_idc` values fall through to the lowest bucket
+/// (MaxDpbMbs = 396) to minimise over-allocation while still
+/// permitting at least one reference picture.
+pub(crate) fn max_dpb_mbs_for_level(level_idc: u8, constraint_set3_flag: bool) -> u32 {
+    match level_idc {
+        9 => 396,  // Level 1b (Baseline / Constrained Baseline shorthand)
+        10 => 396, // level 1
+        11 => {
+            if constraint_set3_flag {
+                396 // Level 1b
+            } else {
+                900 // Level 1.1
+            }
+        }
+        12 => 2_376, // level 1.2
+        13 => 2_376, // level 1.3
+        20 => 2_376, // level 2
+        21 => 4_752, // level 2.1
+        22 => 8_100, // level 2.2
+        30 => 8_100, // level 3
+        31 => 18_000,
+        32 => 20_480,
+        40 => 32_768,
+        41 => 32_768,
+        42 => 34_816,
+        50 => 110_400,
+        51 => 184_320,
+        52 => 184_320,
+        60 => 696_320,
+        61 => 696_320,
+        62 => 696_320,
+        _ => 396, // conservative fallback
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

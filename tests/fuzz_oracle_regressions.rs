@@ -19,6 +19,7 @@
 //! fuzzer-found inputs from the failed scheduled runs plus the local
 //! refuzz that followed the harness fix. Each one pins a decoder-side
 //! property the harness classification relies on.
+#![cfg(feature = "registry")]
 
 use oxideav_core::{CodecId, Decoder, Frame, Packet, TimeBase};
 use oxideav_h264::h264_decoder::H264CodecDecoder;

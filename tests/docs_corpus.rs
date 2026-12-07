@@ -45,6 +45,7 @@
 //!   stripped during NAL parse.
 //! * ISO/IEC 14496-15 — `AVCDecoderConfigurationRecord` (`avcC`) carries
 //!   `lengthSizeMinusOne` for length-prefix framing in MP4.
+#![cfg(feature = "registry")]
 
 use std::fs;
 use std::path::PathBuf;

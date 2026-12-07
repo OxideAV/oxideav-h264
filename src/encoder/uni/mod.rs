@@ -591,5 +591,5 @@ pub(crate) fn predicted_i4_mode(nb: &Nb<'_>, cur: &MbInfo, bx: usize, by: usize)
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "registry"))]
 mod tests;

@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `registry` cargo feature (default-on), as in oxideav-png. It gates
+  everything that depends on `oxideav-core`: `register` /
+  `register_codecs`, `h264_decoder`, `h264_encoder`, `es_demux` and the
+  `oxideav_core` re-export. With `default-features = false` the crate
+  builds without `oxideav-core` and still offers the standalone encoder,
+  `avcc` and `sei` APIs. Tests, benches and examples that need the
+  registry are gated on the feature.
+- `pub use oxideav_core`, so callers can name the exact version of this
+  public dependency.
+- `YuvFrame::new`, `EncodedFrameRef::new` (+ `with_partition_mvs` /
+  `with_pic_order_cnt`) and `CustomScalingLists::new`.
+- `tests/api.rs`: compile-time assertions of every derive and auto trait
+  (`Send`, `Sync`, `Unpin`, `UnwindSafe`, `RefUnwindSafe`) the public
+  types promise.
+- Crate docs: Features and Stability sections.
+
+### Changed
+
+- Breaking: `#[non_exhaustive]` on the remaining growable public types:
+  the SEI payload structs and enums, `YuvFrame`, `EncodedFrameRef`,
+  `FrameRefPartitionMv` and `CustomScalingLists`. Build them with the
+  new constructors. `sei::MvcViewRefCounts` stays exhaustive (it
+  mirrors the four fixed per-view counts of the MVC subset SPS).
+- Breaking: `EncodedIdr::new` / `EncodedP::new` / `EncodedB::new` are
+  now crate-private; they were internal constructors, and
+  `EncodedP::new` took a type callers could not name.
+- `AvcDecoderConfigurationRecord::parsed_sps` is `#[doc(hidden)]`: it
+  returns the internal `sps::Sps` type.
+- `max_dpb_mbs_for_level` moved from `h264_decoder` to `dpb_output` so
+  the encoder no longer depends on the registry decoder.
+- Cargo description no longer claims the crate does nothing.
+
 ## [0.1.13](https://github.com/OxideAV/oxideav-h264/compare/v0.1.12...v0.1.13) - 2026-12-01
 
 ### Other

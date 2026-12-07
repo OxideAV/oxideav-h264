@@ -12,6 +12,7 @@
 //! rule over every GOP shape the session produces, then confirm the
 //! decoder (ours, and a black-box reference decoder when present)
 //! outputs one picture per IDR access unit.
+#![cfg(feature = "registry")]
 
 use oxideav_core::{
     CodecId, CodecParameters, Error, Frame, Packet, Rational, VideoFrame, VideoPlane,

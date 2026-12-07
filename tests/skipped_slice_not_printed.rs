@@ -7,6 +7,7 @@
 //! and an IDR slice whose `first_mb_in_slice` is not 0, which §7.4.3 and Annex A
 //! forbid for the first slice of a picture outside Baseline and Extended
 //! profiles, so the decoder refuses the slice.
+#![cfg(feature = "registry")]
 
 use std::process::Command;
 

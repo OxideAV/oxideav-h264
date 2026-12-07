@@ -7,6 +7,7 @@
 //! layout), our decoder outputs pictures of the requested size within
 //! the lossy bound (sample-exact for `lossless=true`), and a black-box
 //! decoder run as an opaque process outputs the same bytes.
+#![cfg(feature = "registry")]
 
 #[path = "support/registry_harness.rs"]
 mod harness;

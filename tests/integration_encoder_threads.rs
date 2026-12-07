@@ -1,6 +1,7 @@
 //! The encoder's worker budget never changes the stream: every packet
 //! of every option set is byte-identical at 1, 2, 3 and 8 threads, and
 //! the budget survives a mid-stream re-configuration.
+#![cfg(feature = "registry")]
 
 use oxideav_core::{
     CodecId, CodecParameters, Error, ExecutionContext, Frame, Packet, PixelFormat, Rational,
@@ -229,13 +230,7 @@ fn picture_encoders_are_identical_at_every_budget() {
     };
     let (f0, f1, f2) = (yuv(&p0), yuv(&p1), yuv(&p2));
     fn frame(f: &(Vec<u8>, Vec<u8>, Vec<u8>), w: u32, h: u32) -> YuvFrame<'_> {
-        YuvFrame {
-            width: w,
-            height: h,
-            y: &f.0,
-            u: &f.1,
-            v: &f.2,
-        }
+        YuvFrame::new(w, h, &f.0, &f.1, &f.2)
     }
     let frame = |f| frame(f, w, h);
     for cabac in [false, true] {

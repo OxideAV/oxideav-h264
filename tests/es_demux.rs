@@ -5,6 +5,7 @@
 //! 4:2:0 test pattern written by x264 (High profile, CABAC, B-frames,
 //! weighted prediction), extracted from MP4 to the Annex-B byte
 //! stream with an external muxer.
+#![cfg(feature = "registry")]
 
 use oxideav_core::{Frame, RuntimeContext};
 

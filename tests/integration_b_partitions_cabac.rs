@@ -14,6 +14,7 @@
 //!   * §7.4.5 Table 7-14 — B mb_type raw 4..=21
 //!   * §8.4.1.3 — partition-shape mvp (Partition16x8Top/Bottom, Partition8x16Left/Right)
 //!   * §9.3.3.1.1.3 — CABAC mb_type binarisation for B (Table 9-37 rows 4..=21)
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};
@@ -151,27 +152,9 @@ fn round475_b_16x8_cabac_self_roundtrip_matches_local_recon() {
     let (y1, u1, v1) = make_p();
     let (y2, u2, v2) = make_b_per_half_motion(&y0, &y1);
 
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
-    let f2 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y2,
-        u: &u2,
-        v: &v2,
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W as u32, H as u32, &y1, &u1, &v1);
+    let f2 = YuvFrame::new(W as u32, H as u32, &y2, &u2, &v2);
 
     let (idr, p, b) = encode_ipb_cabac(&f0, &f1, &f2);
 
@@ -242,27 +225,9 @@ fn round475_b_8x16_cabac_self_roundtrip_matches_local_recon() {
     let (y1, u1, v1) = make_p();
     let (y2, u2, v2) = make_b_per_vhalf_motion(&y0, &y1);
 
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
-    let f2 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y2,
-        u: &u2,
-        v: &v2,
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W as u32, H as u32, &y1, &u1, &v1);
+    let f2 = YuvFrame::new(W as u32, H as u32, &y2, &u2, &v2);
 
     let (idr, p, b) = encode_ipb_cabac(&f0, &f1, &f2);
 
@@ -331,27 +296,9 @@ fn round475_b_partitions_cabac_ffmpeg_interop() {
     let (y1, u1, v1) = make_p();
     let (y2, u2, v2) = make_b_per_half_motion(&y0, &y1);
 
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
-    let f2 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y2,
-        u: &u2,
-        v: &v2,
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W as u32, H as u32, &y1, &u1, &v1);
+    let f2 = YuvFrame::new(W as u32, H as u32, &y2, &u2, &v2);
 
     let (idr, p, b) = encode_ipb_cabac(&f0, &f1, &f2);
 
@@ -488,27 +435,9 @@ fn round475_b_8x8_all_direct_cabac_self_roundtrip() {
     cfg.qp = 26;
     let enc = Encoder::new(cfg);
 
-    let f0 = YuvFrame {
-        width: B8_W as u32,
-        height: B8_H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: B8_W as u32,
-        height: B8_H as u32,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
-    let f2 = YuvFrame {
-        width: B8_W as u32,
-        height: B8_H as u32,
-        y: &y2,
-        u: &u2,
-        v: &v2,
-    };
+    let f0 = YuvFrame::new(B8_W as u32, B8_H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(B8_W as u32, B8_H as u32, &y1, &u1, &v1);
+    let f2 = YuvFrame::new(B8_W as u32, B8_H as u32, &y2, &u2, &v2);
 
     let idr = enc.encode_idr_cabac(&f0);
     let p = enc.encode_p_cabac(&f1, &EncodedFrameRef::from(&idr), 1, 4);
@@ -590,27 +519,9 @@ fn round475_b_8x8_all_direct_cabac_ffmpeg_interop() {
     cfg.qp = 26;
     let enc = Encoder::new(cfg);
 
-    let f0 = YuvFrame {
-        width: B8_W as u32,
-        height: B8_H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: B8_W as u32,
-        height: B8_H as u32,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
-    let f2 = YuvFrame {
-        width: B8_W as u32,
-        height: B8_H as u32,
-        y: &y2,
-        u: &u2,
-        v: &v2,
-    };
+    let f0 = YuvFrame::new(B8_W as u32, B8_H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(B8_W as u32, B8_H as u32, &y1, &u1, &v1);
+    let f2 = YuvFrame::new(B8_W as u32, B8_H as u32, &y2, &u2, &v2);
 
     let idr = enc.encode_idr_cabac(&f0);
     let p = enc.encode_p_cabac(&f1, &EncodedFrameRef::from(&idr), 1, 4);

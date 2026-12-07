@@ -17,6 +17,7 @@
 //! * every stream decodes in our own registry decoder AND
 //!   byte-identically in a black-box reference decoder (when the
 //!   binary is present) — reordered output, SEI and filler included.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase, VideoFrame};
@@ -411,27 +412,9 @@ fn row_adaptive_b_case(cabac: bool, tag: &str) {
     let (y0, u0, v0) = make_cliff_frame(0);
     let (y2, u2, v2) = make_cliff_frame(2);
     let (y1, u1, v1) = make_cliff_frame(1);
-    let f0 = YuvFrame {
-        width: W,
-        height: H,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f2 = YuvFrame {
-        width: W,
-        height: H,
-        y: &y2,
-        u: &u2,
-        v: &v2,
-    };
-    let f1 = YuvFrame {
-        width: W,
-        height: H,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
+    let f0 = YuvFrame::new(W, H, &y0, &u0, &v0);
+    let f2 = YuvFrame::new(W, H, &y2, &u2, &v2);
+    let f1 = YuvFrame::new(W, H, &y1, &u1, &v1);
 
     let qp = 30;
     let (idr_bytes, p_bytes, l0, l1, flat_len, b) = if cabac {

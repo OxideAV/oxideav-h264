@@ -4,6 +4,7 @@
 //!
 //! Slice headers are read back with the crate's own parser; every
 //! stream is decoded with the crate's decoder.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{

@@ -19,6 +19,7 @@
 //!
 //! Content: a vertical complexity cliff (smooth top half, noisy
 //! bottom) so the per-row feedback has something to correct.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase, VideoFrame};
@@ -147,20 +148,8 @@ fn frames01() -> (Planes, Planes) {
 fn cabac_p_tight_budget_rows_coarsen_and_land_closer() {
     let enc = cabac_encoder();
     let ((y0, u0, v0), (y1, u1, v1)) = frames01();
-    let f0 = YuvFrame {
-        width: W,
-        height: H,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W,
-        height: H,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
+    let f0 = YuvFrame::new(W, H, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W, H, &y1, &u1, &v1);
 
     let idr = enc.encode_idr_cabac_with_qp(&f0, 28);
     let r = EncodedFrameRef::from(&idr);
@@ -202,13 +191,7 @@ fn cabac_p_skip_runs_across_qp_rows_stay_consistent() {
     // proves it.
     let enc = cabac_encoder();
     let ((y0, u0, v0), _) = frames01();
-    let f0 = YuvFrame {
-        width: W,
-        height: H,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
+    let f0 = YuvFrame::new(W, H, &y0, &u0, &v0);
     let idr = enc.encode_idr_cabac_with_qp(&f0, 30);
     let r = EncodedFrameRef::from(&idr);
     let p = enc.encode_p_cabac_rate_adaptive(&f0, &r, 1, 2, 30, 500);
@@ -229,13 +212,7 @@ fn cabac_p_skip_runs_across_qp_rows_stay_consistent() {
 fn cavlc_idr_tight_budget_rows_coarsen_and_land_closer() {
     let enc = Encoder::new(EncoderConfig::new(W, H));
     let ((y0, u0, v0), _) = frames01();
-    let f0 = YuvFrame {
-        width: W,
-        height: H,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
+    let f0 = YuvFrame::new(W, H, &y0, &u0, &v0);
     let budget = 14_000u64;
     let flat = enc.encode_idr_with_qp(&f0, 28);
     let adapt = enc.encode_idr_rate_adaptive(&f0, 28, budget);
@@ -269,13 +246,7 @@ fn cavlc_idr_tight_budget_rows_coarsen_and_land_closer() {
 fn cavlc_idr_generous_budget_rows_refine() {
     let enc = Encoder::new(EncoderConfig::new(W, H));
     let ((y0, u0, v0), _) = frames01();
-    let f0 = YuvFrame {
-        width: W,
-        height: H,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
+    let f0 = YuvFrame::new(W, H, &y0, &u0, &v0);
     let flat = enc.encode_idr_with_qp(&f0, 40);
     let adapt = enc.encode_idr_rate_adaptive(&f0, 40, 200_000);
     let flat_bits = 8 * flat.annex_b.len() as u64;
@@ -301,13 +272,7 @@ fn cavlc_idr_generous_budget_rows_refine() {
 fn cabac_idr_tight_budget_rows_coarsen_and_land_closer() {
     let enc = cabac_encoder();
     let ((y0, u0, v0), _) = frames01();
-    let f0 = YuvFrame {
-        width: W,
-        height: H,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
+    let f0 = YuvFrame::new(W, H, &y0, &u0, &v0);
     let budget = 13_000u64;
     let flat = enc.encode_idr_cabac_with_qp(&f0, 28);
     let adapt = enc.encode_idr_cabac_rate_adaptive(&f0, 28, budget);
@@ -345,20 +310,8 @@ fn cabac_idr_tight_budget_rows_coarsen_and_land_closer() {
 fn cabac_idr_plus_p_adapted_stream_roundtrips() {
     let enc = cabac_encoder();
     let ((y0, u0, v0), (y1, u1, v1)) = frames01();
-    let f0 = YuvFrame {
-        width: W,
-        height: H,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W,
-        height: H,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
+    let f0 = YuvFrame::new(W, H, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W, H, &y1, &u1, &v1);
     let idr = enc.encode_idr_cabac_rate_adaptive(&f0, 30, 16_000);
     let r = EncodedFrameRef::from(&idr);
     let p = enc.encode_p_cabac_rate_adaptive(&f1, &r, 1, 2, 30, 9_000);

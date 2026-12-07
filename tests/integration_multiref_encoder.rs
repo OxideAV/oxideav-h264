@@ -7,6 +7,7 @@
 //! win the per-MB election, which pins the §7.3.5.1 `ref_idx_l0`
 //! te(v) coding, the §8.4.1.3 refIdx-aware MV prediction, the
 //! §8.2.4.2.1 list order, §8.2.5 marking and §8.2.4.3 modification.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};

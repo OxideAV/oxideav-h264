@@ -12,6 +12,7 @@
 //! neighbours (with the in-MB progressive TotalCoeff updates the
 //! decoder also sees) and commits its per-block chroma totals for
 //! subsequent MBs, across the I / P / B CAVLC writers.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase, VideoFrame};
@@ -78,13 +79,7 @@ fn plane_max_diff(vf: &VideoFrame, plane: usize, recon: &[u8], w: usize, h: usiz
 #[test]
 fn dense_chroma_idr_self_roundtrip_bit_exact() {
     let (y, u, v) = make_dense_chroma_source(0);
-    let frame = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(W as u32, H as u32, &y, &u, &v);
     let idr = Encoder::new(EncoderConfig::new(W as u32, H as u32)).encode_idr(&frame);
     let vf = &decode_frames(&idr.annex_b, 1)[0];
     assert_eq!(plane_max_diff(vf, 0, &idr.recon_y, W, H), 0, "luma");
@@ -98,27 +93,9 @@ fn dense_chroma_gop_self_roundtrip_bit_exact() {
     let (y0, u0, v0) = make_dense_chroma_source(0);
     let (y1, u1, v1) = make_dense_chroma_source(4);
     let (y2, u2, v2) = make_dense_chroma_source(2);
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
-    let f2 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y2,
-        u: &u2,
-        v: &v2,
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W as u32, H as u32, &y1, &u1, &v1);
+    let f2 = YuvFrame::new(W as u32, H as u32, &y2, &u2, &v2);
     let mut cfg = EncoderConfig::new(W as u32, H as u32);
     cfg.profile_idc = 77;
     cfg.max_num_ref_frames = 2;
@@ -163,13 +140,7 @@ fn dense_chroma_idr_reference_decoder_interop_bit_exact() {
         return;
     }
     let (y, u, v) = make_dense_chroma_source(0);
-    let frame = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(W as u32, H as u32, &y, &u, &v);
     let idr = Encoder::new(EncoderConfig::new(W as u32, H as u32)).encode_idr(&frame);
     let dir = std::env::temp_dir().join(format!("oxideav-h264-cnc-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("mkdir");

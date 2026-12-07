@@ -15,6 +15,7 @@
 //! CABAC encode with per-MB pick of {B_L0_16x16, B_L1_16x16,
 //! B_Bi_16x16}. Tested at the bottom of this file under both self-
 //! decode and ffmpeg interop.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};
@@ -61,13 +62,7 @@ fn psnr(orig: &[u8], recon: &[u8]) -> f64 {
 #[test]
 fn round30_idr_cabac_self_roundtrip() {
     let (y, u, v) = make_gradient_64x64();
-    let frame = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(64, 64, &y, &u, &v);
     let mut cfg = EncoderConfig::new(64, 64);
     cfg.cabac = true;
     cfg.profile_idc = 77; // Main (CABAC requires >= Main)
@@ -123,20 +118,8 @@ fn round30_idr_cabac_self_roundtrip() {
 fn round30_idr_plus_p_cabac_self_roundtrip() {
     let (y0, u0, v0) = make_gradient_64x64();
     // P-frame: same source — encoder should emit all P_Skip.
-    let f0 = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
+    let f0 = YuvFrame::new(64, 64, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(64, 64, &y0, &u0, &v0);
     let mut cfg = EncoderConfig::new(64, 64);
     cfg.cabac = true;
     cfg.profile_idc = 77;
@@ -225,13 +208,7 @@ fn round30_idr_cabac_ffmpeg_interop() {
     }
 
     let (y, u, v) = make_gradient_64x64();
-    let frame = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(64, 64, &y, &u, &v);
     let mut cfg = EncoderConfig::new(64, 64);
     cfg.cabac = true;
     cfg.profile_idc = 77;
@@ -351,27 +328,9 @@ fn round31_b_cabac_self_roundtrip() {
     cfg.qp = 26;
     let enc = Encoder::new(cfg);
 
-    let f0 = YuvFrame {
-        width: B_W as u32,
-        height: B_H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: B_W as u32,
-        height: B_H as u32,
-        y: &y1,
-        u: &u1,
-        v: &v1,
-    };
-    let f2 = YuvFrame {
-        width: B_W as u32,
-        height: B_H as u32,
-        y: &y2,
-        u: &u2,
-        v: &v2,
-    };
+    let f0 = YuvFrame::new(B_W as u32, B_H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(B_W as u32, B_H as u32, &y1, &u1, &v1);
+    let f2 = YuvFrame::new(B_W as u32, B_H as u32, &y2, &u2, &v2);
 
     let idr = enc.encode_idr_cabac(&f0);
     let p = enc.encode_p_cabac(&f1, &EncodedFrameRef::from(&idr), 1, 4);
@@ -495,13 +454,13 @@ fn round31_b_cabac_pyramid_ffmpeg_interop() {
     let mut stream = Vec::new();
     let mut enc_recons: Vec<(Vec<u8>, u32)> = Vec::new(); // (recon_y, source-display-index)
 
-    let f0 = YuvFrame {
-        width: B_W as u32,
-        height: B_H as u32,
-        y: &sources_y[0],
-        u: &sources_u[0],
-        v: &sources_v[0],
-    };
+    let f0 = YuvFrame::new(
+        B_W as u32,
+        B_H as u32,
+        &sources_y[0],
+        &sources_u[0],
+        &sources_v[0],
+    );
     let idr = enc.encode_idr_cabac(&f0);
     stream.extend_from_slice(&idr.annex_b);
     enc_recons.push((idr.recon_y.clone(), 0));
@@ -527,56 +486,47 @@ fn round31_b_cabac_pyramid_ffmpeg_interop() {
     for step in 1..=7 {
         let p_disp = step * 2;
         let b_disp = p_disp - 1;
-        let f_p = YuvFrame {
-            width: B_W as u32,
-            height: B_H as u32,
-            y: &sources_y[p_disp],
-            u: &sources_u[p_disp],
-            v: &sources_v[p_disp],
-        };
+        let f_p = YuvFrame::new(
+            B_W as u32,
+            B_H as u32,
+            &sources_y[p_disp],
+            &sources_u[p_disp],
+            &sources_v[p_disp],
+        );
         // Encode the P first (its anchor is the previous P or IDR).
         let prev = anchors.last().unwrap();
-        let prev_ref = EncodedFrameRef {
-            width: B_W as u32,
-            height: B_H as u32,
-            recon_y: &prev.recon_y,
-            recon_u: &prev.recon_u,
-            recon_v: &prev.recon_v,
-            partition_mvs: &[],
-            pic_order_cnt: prev.poc as i32,
-        };
+        let prev_ref = EncodedFrameRef::new(
+            B_W as u32,
+            B_H as u32,
+            &prev.recon_y,
+            &prev.recon_u,
+            &prev.recon_v,
+        )
+        .with_pic_order_cnt(prev.poc as i32);
         let p = enc.encode_p_cabac(&f_p, &prev_ref, frame_num, (p_disp * 2) as u32);
         stream.extend_from_slice(&p.annex_b);
         enc_recons.push((p.recon_y.clone(), p_disp as u32));
 
         // Now encode the B referencing the previous anchor (L0) and this
         // P (L1).
-        let f_b = YuvFrame {
-            width: B_W as u32,
-            height: B_H as u32,
-            y: &sources_y[b_disp],
-            u: &sources_u[b_disp],
-            v: &sources_v[b_disp],
-        };
+        let f_b = YuvFrame::new(
+            B_W as u32,
+            B_H as u32,
+            &sources_y[b_disp],
+            &sources_u[b_disp],
+            &sources_v[b_disp],
+        );
         let prev2 = anchors.last().unwrap();
-        let l0 = EncodedFrameRef {
-            width: B_W as u32,
-            height: B_H as u32,
-            recon_y: &prev2.recon_y,
-            recon_u: &prev2.recon_u,
-            recon_v: &prev2.recon_v,
-            partition_mvs: &[],
-            pic_order_cnt: prev2.poc as i32,
-        };
-        let l1 = EncodedFrameRef {
-            width: B_W as u32,
-            height: B_H as u32,
-            recon_y: &p.recon_y,
-            recon_u: &p.recon_u,
-            recon_v: &p.recon_v,
-            partition_mvs: &[],
-            pic_order_cnt: (p_disp * 2) as i32,
-        };
+        let l0 = EncodedFrameRef::new(
+            B_W as u32,
+            B_H as u32,
+            &prev2.recon_y,
+            &prev2.recon_u,
+            &prev2.recon_v,
+        )
+        .with_pic_order_cnt(prev2.poc as i32);
+        let l1 = EncodedFrameRef::new(B_W as u32, B_H as u32, &p.recon_y, &p.recon_u, &p.recon_v)
+            .with_pic_order_cnt((p_disp * 2) as i32);
         let b = enc.encode_b_cabac(&f_b, &l0, &l1, frame_num, (b_disp * 2) as u32);
         stream.extend_from_slice(&b.annex_b);
         enc_recons.push((b.recon_y.clone(), b_disp as u32));
@@ -728,20 +678,8 @@ fn round32_p_cabac_motion_ffmpeg_interop() {
     let u = vec![128u8; (w / 2) * (h / 2)];
     let v = vec![128u8; (w / 2) * (h / 2)];
 
-    let f0 = YuvFrame {
-        width: w as u32,
-        height: h as u32,
-        y: &y0,
-        u: &u,
-        v: &v,
-    };
-    let f1 = YuvFrame {
-        width: w as u32,
-        height: h as u32,
-        y: &y1,
-        u: &u,
-        v: &v,
-    };
+    let f0 = YuvFrame::new(w as u32, h as u32, &y0, &u, &v);
+    let f1 = YuvFrame::new(w as u32, h as u32, &y1, &u, &v);
 
     let mut cfg = EncoderConfig::new(w as u32, h as u32);
     cfg.cabac = true;
@@ -824,27 +762,9 @@ fn round32_b_cabac_motion_ffmpeg_interop() {
     let u = vec![128u8; (w / 2) * (h / 2)];
     let v = vec![128u8; (w / 2) * (h / 2)];
 
-    let f0 = YuvFrame {
-        width: w as u32,
-        height: h as u32,
-        y: &y0,
-        u: &u,
-        v: &v,
-    };
-    let f1 = YuvFrame {
-        width: w as u32,
-        height: h as u32,
-        y: &y1,
-        u: &u,
-        v: &v,
-    };
-    let fb = YuvFrame {
-        width: w as u32,
-        height: h as u32,
-        y: &yb,
-        u: &u,
-        v: &v,
-    };
+    let f0 = YuvFrame::new(w as u32, h as u32, &y0, &u, &v);
+    let f1 = YuvFrame::new(w as u32, h as u32, &y1, &u, &v);
+    let fb = YuvFrame::new(w as u32, h as u32, &yb, &u, &v);
 
     let mut cfg = EncoderConfig::new(w as u32, h as u32);
     cfg.cabac = true;
@@ -935,27 +855,9 @@ fn round32_b_cabac_textured_motion_ffmpeg_interop() {
     let u = vec![128u8; (w / 2) * (h / 2)];
     let v = vec![128u8; (w / 2) * (h / 2)];
 
-    let f0 = YuvFrame {
-        width: w as u32,
-        height: h as u32,
-        y: &y0,
-        u: &u,
-        v: &v,
-    };
-    let f1 = YuvFrame {
-        width: w as u32,
-        height: h as u32,
-        y: &y1,
-        u: &u,
-        v: &v,
-    };
-    let fb = YuvFrame {
-        width: w as u32,
-        height: h as u32,
-        y: &yb,
-        u: &u,
-        v: &v,
-    };
+    let f0 = YuvFrame::new(w as u32, h as u32, &y0, &u, &v);
+    let f1 = YuvFrame::new(w as u32, h as u32, &y1, &u, &v);
+    let fb = YuvFrame::new(w as u32, h as u32, &yb, &u, &v);
 
     let mut cfg = EncoderConfig::new(w as u32, h as u32);
     cfg.cabac = true;
@@ -1054,13 +956,7 @@ fn make_gradient_444_64x64() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 #[test]
 fn round33_444_idr_cabac_self_roundtrip() {
     let (y, u, v) = make_gradient_444_64x64();
-    let frame = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(64, 64, &y, &u, &v);
     let mut cfg = EncoderConfig::new(64, 64);
     cfg.cabac = true;
     cfg.profile_idc = 244; // High 4:4:4 Predictive — chroma_format_idc=3 requires profile ≥ 244.
@@ -1199,13 +1095,7 @@ fn round33_444_idr_cabac_single_mb() {
     }
     let u: Vec<u8> = (0..w * h).map(|i| ((i * 4) % 256) as u8).collect();
     let v: Vec<u8> = (0..w * h).map(|i| (128 + i % 64) as u8).collect();
-    let frame = YuvFrame {
-        width: w as u32,
-        height: h as u32,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(w as u32, h as u32, &y, &u, &v);
     let mut cfg = EncoderConfig::new(w as u32, h as u32);
     cfg.cabac = true;
     cfg.profile_idc = 244;
@@ -1246,13 +1136,7 @@ fn round33_444_idr_cabac_ffmpeg_interop() {
         return;
     }
     let (y, u, v) = make_gradient_444_64x64();
-    let frame = YuvFrame {
-        width: 64,
-        height: 64,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(64, 64, &y, &u, &v);
     let mut cfg = EncoderConfig::new(64, 64);
     cfg.cabac = true;
     cfg.profile_idc = 244;
@@ -1352,13 +1236,7 @@ fn round33_444_idr_cabac_32x16_ffmpeg_interop() {
     let v: Vec<u8> = (0..w * h)
         .map(|i| (64 + (i / w) * 128 / (h - 1)) as u8)
         .collect();
-    let frame = YuvFrame {
-        width: w as u32,
-        height: h as u32,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(w as u32, h as u32, &y, &u, &v);
     let mut cfg = EncoderConfig::new(w as u32, h as u32);
     cfg.cabac = true;
     cfg.profile_idc = 244;
@@ -1433,13 +1311,7 @@ fn round33_444_idr_cabac_32x16_self_roundtrip() {
     let v: Vec<u8> = (0..w * h)
         .map(|i| (64 + (i / w) * 128 / (h - 1)) as u8)
         .collect();
-    let frame = YuvFrame {
-        width: w as u32,
-        height: h as u32,
-        y: &y,
-        u: &u,
-        v: &v,
-    };
+    let frame = YuvFrame::new(w as u32, h as u32, &y, &u, &v);
     let mut cfg = EncoderConfig::new(w as u32, h as u32);
     cfg.cabac = true;
     cfg.profile_idc = 244;

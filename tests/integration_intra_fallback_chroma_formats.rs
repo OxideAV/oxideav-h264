@@ -9,6 +9,7 @@
 //! P and its B slice, decode in this crate's decoder to exactly the
 //! encoder's reconstruction on every plane, and decode to the same
 //! samples in a black-box decoder binary when one is installed.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase, VideoFrame};
@@ -65,13 +66,7 @@ struct Pic {
 
 impl Pic {
     fn frame(&self) -> YuvFrame<'_> {
-        YuvFrame {
-            width: W as u32,
-            height: H as u32,
-            y: &self.y,
-            u: &self.u,
-            v: &self.v,
-        }
+        YuvFrame::new(W as u32, H as u32, &self.y, &self.u, &self.v)
     }
 }
 

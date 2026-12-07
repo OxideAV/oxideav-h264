@@ -33,6 +33,7 @@
 //!   threads=1:keyint=10:intra-refresh=1:bframes=0:ref=1:scenecut=0:repeat-headers=1`
 //!   — no I picture after the first: every tenth P picture carries a
 //!   recovery point SEI message with recovery_frame_cnt = 9.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, ExecutionContext, Frame, Packet, TimeBase};

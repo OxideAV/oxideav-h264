@@ -14,6 +14,7 @@
 //! exercises the encoder/decoder lockstep on the per-8x8 MVs end to
 //! end. ffmpeg interop (when available) confirms the bitstream is
 //! conformant.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};
@@ -114,20 +115,8 @@ fn psnr(orig: &[u8], recon: &[u8]) -> f64 {
 fn round19_4mv_p_slice_high_psnr_on_sub_mb_motion() {
     let (y0, u0, v0) = make_idr();
     let y1 = make_p_with_sub_mb_motion(&y0);
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y1,
-        u: &u0,
-        v: &v0,
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W as u32, H as u32, &y1, &u0, &v0);
     let cfg = EncoderConfig::new(W as u32, H as u32);
     let enc = Encoder::new(cfg);
     let idr = enc.encode_idr(&f0);
@@ -213,20 +202,8 @@ fn round19_4mv_ffmpeg_interop() {
     }
     let (y0, u0, v0) = make_idr();
     let y1 = make_p_with_sub_mb_motion(&y0);
-    let f0 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y0,
-        u: &u0,
-        v: &v0,
-    };
-    let f1 = YuvFrame {
-        width: W as u32,
-        height: H as u32,
-        y: &y1,
-        u: &u0,
-        v: &v0,
-    };
+    let f0 = YuvFrame::new(W as u32, H as u32, &y0, &u0, &v0);
+    let f1 = YuvFrame::new(W as u32, H as u32, &y1, &u0, &v0);
     let cfg = EncoderConfig::new(W as u32, H as u32);
     let enc = Encoder::new(cfg);
     let idr = enc.encode_idr(&f0);

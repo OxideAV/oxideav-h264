@@ -17,6 +17,7 @@
 //!   decoder AND a black-box reference decoder, byte-compared: an
 //!   independent check of the deep-bit-depth dequant/transform chain
 //!   with no self-mirror in the loop.
+#![cfg(feature = "registry")]
 
 use oxideav_core::Decoder as _;
 use oxideav_core::{CodecId, Frame, Packet, TimeBase};
