@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/OxideAV/oxideav-h264/compare/v0.1.13...v0.2.0) - 2026-12-07
+
+### Other
+
+- rewrite as a concise overview; move encoder notes to docs/encoder.md
+- optional `registry` feature; finish non_exhaustive API hardening
+
 ### Added
 
 - `registry` cargo feature (default-on), as in oxideav-png. It gates
