@@ -1,3 +1,6 @@
+//! Run with `cargo test --test docs_corpus -- --ignored` after staging
+//! the separate `docs/video/h264/fixtures` corpus. Missing inputs fail the run.
+//!
 //! Integration tests against the docs/video/h264/ fixture corpus.
 //!
 //! Each fixture under `../../docs/video/h264/fixtures/<name>/` carries
@@ -20,11 +23,7 @@
 //! which would couple this crate's published version to a crate it
 //! does not need at runtime — see the comment by `parse_minimal_mp4_avc`).
 //!
-//! Per-fixture classification:
-//! * [`Tier::BitExact`]   — must round-trip exactly. Failure = CI red.
-//! * [`Tier::ReportOnly`] — currently divergent (or not yet decodable);
-//!   logged but not asserted. Each carries an inline `TODO(h264-corpus)`
-//!   tag explaining why so the underlying decoder bug stays grep-able.
+//! Every visible frame must match the reference byte for byte.
 //!
 //! Per-fixture `bytes_per_sample` selects how the comparison reads
 //! the reference: `1` for 8-bit yuv420p / yuv444p, `2` for 10/12-bit
@@ -154,28 +153,12 @@ impl ChromaFmt {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-enum Tier {
-    /// Must decode bit-exactly. Test fails on any divergence. Round 343
-    /// promoted the ten fixtures confirmed to match `expected.yuv`
-    /// byte-for-byte (the all-intra + CAVLC/CABAC entropy + transform/QP
-    /// extremes + explicit-weighted + Annex-B/MP4-framing cases); the
-    /// remaining fixtures stay `ReportOnly` pending the residual decode
-    /// gaps documented next to each.
-    BitExact,
-    /// Decode is permitted to diverge from reference; we log the deltas
-    /// but do not gate CI on it (the underlying bug is queued for
-    /// follow-up).
-    ReportOnly,
-}
-
 struct CorpusCase {
     name: &'static str,
     width: usize,
     height: usize,
     chroma: ChromaFmt,
     n_frames: usize,
-    tier: Tier,
     /// Bytes per sample in the reference `expected.yuv` and in the
     /// decoder's output planes. 1 for 8-bit (yuv420p / yuv444p),
     /// 2 for 10/12-bit (yuv420p10le / yuv422p10le / yuv444p10le, etc.) —
@@ -263,26 +246,12 @@ type FrameResult = Result<FrameDiff, String>;
 
 /// Decode an Annex-B byte stream end-to-end and score each output
 /// frame against the corresponding slice of `expected.yuv`.
-///
-/// Returns `None` if any of the fixture files are missing on disk.
-fn decode_annex_b_fixture(case: &CorpusCase) -> Option<Vec<FrameResult>> {
+fn decode_annex_b_fixture(case: &CorpusCase) -> Vec<FrameResult> {
     let dir = fixture_dir(case.name);
     let h264_path = dir.join("input.h264");
     let yuv_path = dir.join("expected.yuv");
-    let h264 = match fs::read(&h264_path) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("skip {}: missing {} ({e})", case.name, h264_path.display());
-            return None;
-        }
-    };
-    let yuv_ref = match fs::read(&yuv_path) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("skip {}: missing {} ({e})", case.name, yuv_path.display());
-            return None;
-        }
-    };
+    let h264 = fs::read(&h264_path).unwrap_or_else(|e| panic!("{}: {e}", h264_path.display()));
+    let yuv_ref = fs::read(&yuv_path).unwrap_or_else(|e| panic!("{}: {e}", yuv_path.display()));
     decode_with_decoder(case, &yuv_ref, |dec| {
         // Feed the whole Annex B stream as one packet — the H.264
         // decoder's Annex B splitter walks NAL units internally.
@@ -297,23 +266,18 @@ fn decode_annex_b_fixture(case: &CorpusCase) -> Option<Vec<FrameResult>> {
 /// Drive a fresh `H264CodecDecoder` through the closure (which feeds
 /// packets), then drain `receive_frame` until EOF / NeedMore and score
 /// each emitted frame.
-fn decode_with_decoder<F>(case: &CorpusCase, yuv_ref: &[u8], feed: F) -> Option<Vec<FrameResult>>
+fn decode_with_decoder<F>(case: &CorpusCase, yuv_ref: &[u8], feed: F) -> Vec<FrameResult>
 where
     F: FnOnce(&mut H264CodecDecoder) -> Result<(), String>,
 {
     let bps = case.bytes_per_sample.max(1);
     let frame_size = case.chroma.frame_bytes(case.width, case.height, bps);
-    if yuv_ref.len() != case.n_frames * frame_size {
-        eprintln!(
-            "skip {}: expected.yuv size mismatch (have {} bytes, expected {} = {} frames * {})",
-            case.name,
-            yuv_ref.len(),
-            case.n_frames * frame_size,
-            case.n_frames,
-            frame_size
-        );
-        return None;
-    }
+    assert_eq!(
+        yuv_ref.len(),
+        case.n_frames * frame_size,
+        "{}: expected.yuv size",
+        case.name
+    );
 
     let (cw, ch) = case.chroma.chroma_dims(case.width, case.height);
     let y_size = case.width * case.height * bps;
@@ -321,7 +285,7 @@ where
 
     let mut dec = H264CodecDecoder::new(CodecId::new("h264"));
     if let Err(e) = feed(&mut dec) {
-        return Some(vec![Err(e)]);
+        return vec![Err(e)];
     }
 
     let mut visible_idx = 0usize;
@@ -371,7 +335,7 @@ where
                 results.push(Ok(d));
                 visible_idx += 1;
             }
-            Ok(_) => continue,
+            Ok(_) => panic!("{}: expected video", case.name),
             Err(Error::NeedMore) | Err(Error::Eof) => break,
             Err(e) => {
                 results.push(Err(format!("visible {visible_idx}: receive_frame: {e:?}")));
@@ -380,24 +344,15 @@ where
         }
     }
 
-    if visible_idx < case.n_frames {
-        results.push(Err(format!(
-            "decoder produced {} visible frames, expected {} — short by {}",
-            visible_idx,
-            case.n_frames,
-            case.n_frames - visible_idx
-        )));
-    } else if visible_idx > case.n_frames {
-        eprintln!(
-            "[note] {}: decoder produced {} visible frames, expected {} (extras dropped)",
-            case.name, visible_idx, case.n_frames
-        );
-    }
-
-    Some(results)
+    assert_eq!(
+        visible_idx, case.n_frames,
+        "{}: visible frame count",
+        case.name
+    );
+    results
 }
 
-/// Pretty-print the per-frame results then enforce the tier policy.
+/// Report per-plane differences before checking for a bit-exact match.
 fn evaluate_results(case: &CorpusCase, results: Vec<FrameResult>) {
     let mut agg = FrameDiff::default();
     let mut errors: Vec<String> = Vec::new();
@@ -426,8 +381,7 @@ fn evaluate_results(case: &CorpusCase, results: Vec<FrameResult>) {
     }
     let pct = agg.pct();
     eprintln!(
-        "[{:?}] {}: {} frames OK / {} reported, aggregate {}/{} exact ({pct:.2}%), Y max diff {}, UV max diff {}",
-        case.tier,
+        "[BitExact] {}: {} frames OK / {} reported, aggregate {}/{} exact ({pct:.2}%), Y max diff {}, UV max diff {}",
         case.name,
         decoded_frames,
         results.len(),
@@ -437,42 +391,31 @@ fn evaluate_results(case: &CorpusCase, results: Vec<FrameResult>) {
         agg.uv_max,
     );
 
-    match case.tier {
-        Tier::BitExact => {
-            assert!(
-                errors.is_empty(),
-                "{}: {} frame errors prevented bit-exact comparison: {:?}",
-                case.name,
-                errors.len(),
-                errors
-            );
-            assert_eq!(
-                agg.y_exact + agg.uv_exact,
-                agg.y_total + agg.uv_total,
-                "{}: not bit-exact (Y max diff {}, UV max diff {}; {:.4}% match)",
-                case.name,
-                agg.y_max,
-                agg.uv_max,
-                pct
-            );
-        }
-        Tier::ReportOnly => {
-            // Don't fail. The eprintln output above is the deliverable.
-            let _ = pct;
-        }
-    }
+    assert!(
+        errors.is_empty(),
+        "{}: {} frame errors prevented bit-exact comparison: {:?}",
+        case.name,
+        errors.len(),
+        errors
+    );
+    assert_eq!(
+        agg.y_exact + agg.uv_exact,
+        agg.y_total + agg.uv_total,
+        "{}: not bit-exact (Y max diff {}, UV max diff {}; {:.4}% match)",
+        case.name,
+        agg.y_max,
+        agg.uv_max,
+        pct
+    );
 }
 
 /// Convenience driver for the Annex-B path.
 fn evaluate_annex_b(case: &CorpusCase) {
     eprintln!(
-        "=== fixture {} ({}x{} {:?}, {} frames, tier {:?}) — Annex B",
-        case.name, case.width, case.height, case.chroma, case.n_frames, case.tier
+        "=== fixture {} ({}x{} {:?}, {} frames) — Annex B",
+        case.name, case.width, case.height, case.chroma, case.n_frames
     );
-    let results = match decode_annex_b_fixture(case) {
-        Some(r) => r,
-        None => return,
-    };
+    let results = decode_annex_b_fixture(case);
     evaluate_results(case, results);
 }
 
@@ -488,7 +431,7 @@ fn evaluate_annex_b(case: &CorpusCase) {
 // each fixture's `notes.md` "Regeneration" section). Against the
 // full-stream references, every fixture except `mbaff-interlaced`
 // decodes byte-exact end-to-end, so those are all pinned at
-// `Tier::BitExact` with the FULL frame count. See each fixture's
+// `BitExact` with the FULL frame count. See each fixture's
 // `notes.md` for the bitstream feature dimensions exercised;
 // `trace.txt` lives next to it for divergence bisection (vocabulary in
 // docs/video/h264/h264-fixtures-and-traces.md).
@@ -496,6 +439,7 @@ fn evaluate_annex_b(case: &CorpusCase) {
 // --- Baseline / I-only -----------------------------------------------------
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_tiny_i_only_16x16_baseline() {
     // Smallest possible H.264: Baseline / 1.0, 1×1 MB, single intra
     // 16×16 Plane-mode block. trace: 12 lines.
@@ -506,12 +450,12 @@ fn corpus_tiny_i_only_16x16_baseline() {
         height: 16,
         chroma: ChromaFmt::Yuv420,
         n_frames: 1,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_i_only_64x64_main() {
     // Main / 1.0 CABAC I-only with mixed I_4x4 + I_16x16 MBs across
     // a 4×4 MB grid. trace: 28 lines.
@@ -526,7 +470,6 @@ fn corpus_i_only_64x64_main() {
         height: 64,
         chroma: ChromaFmt::Yuv420,
         n_frames: 1,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
@@ -534,6 +477,7 @@ fn corpus_i_only_64x64_main() {
 // --- Inter (P / B) ---------------------------------------------------------
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_i_frame_then_p_frame_baseline() {
     // Baseline / 1.0, single IDR + single P slice. trace: 19 lines.
     // Round 343: confirmed bit-exact on the (then 1-frame) reference;
@@ -544,12 +488,12 @@ fn corpus_i_frame_then_p_frame_baseline() {
         height: 32,
         chroma: ChromaFmt::Yuv420,
         n_frames: 2,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_bipred_with_b_frames_main() {
     // Main / 1.1, refs=2, 5 coded pictures. expected.yuv is 5 packed
     // 32×32 frames in DISPLAY order (CTS-sorted), so RPL + DPB ordering
@@ -567,12 +511,12 @@ fn corpus_bipred_with_b_frames_main() {
         height: 32,
         chroma: ChromaFmt::Yuv420,
         n_frames: 5,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_multi_ref_frames() {
     // Main / 1.1, refs=3, ref_frame_count=3, 5 coded pictures.
     // Exercises the §8.2.4 RPL sliding-window when more than one
@@ -590,12 +534,12 @@ fn corpus_multi_ref_frames() {
         height: 32,
         chroma: ChromaFmt::Yuv420,
         n_frames: 5,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_weighted_prediction_explicit() {
     // Main / 1.1 with `weighted_pred=1`, 4 coded pictures. Exercises
     // §8.4.2.3.2 explicit weighted sample prediction. trace: 21 lines.
@@ -607,7 +551,6 @@ fn corpus_weighted_prediction_explicit() {
         height: 32,
         chroma: ChromaFmt::Yuv420,
         n_frames: 4,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
@@ -615,6 +558,7 @@ fn corpus_weighted_prediction_explicit() {
 // --- Slice layout / entropy coding ----------------------------------------
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_multi_slice_per_frame() {
     // Main / 1.0, 4 slices per IDR, one MB row each. Exercises
     // §7.4.1.2.4 multi-slice picture assembly + per-slice CABAC re-init
@@ -631,12 +575,12 @@ fn corpus_multi_slice_per_frame() {
         height: 64,
         chroma: ChromaFmt::Yuv420,
         n_frames: 1,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_cavlc_mode() {
     // Main / 1.1 with `entropy_coding_mode=0` (CAVLC). trace: 19 lines.
     // Round 343: confirmed bit-exact on the (then 1-frame) reference;
@@ -647,12 +591,12 @@ fn corpus_cavlc_mode() {
         height: 32,
         chroma: ChromaFmt::Yuv420,
         n_frames: 2,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_cabac_mode() {
     // Main / 1.1 with `entropy_coding_mode=1` (CABAC). trace: 19 lines.
     // Round 343: confirmed bit-exact on the (then 1-frame) reference;
@@ -663,7 +607,6 @@ fn corpus_cabac_mode() {
         height: 32,
         chroma: ChromaFmt::Yuv420,
         n_frames: 2,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
@@ -671,6 +614,7 @@ fn corpus_cabac_mode() {
 // --- Transform / quantizer extremes ---------------------------------------
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_transform_8x8_on() {
     // High / 1.1 with `transform_8x8_mode=1`. Exercises §8.5.10
     // 8×8 inverse integer transform path. trace: 19 lines.
@@ -682,12 +626,12 @@ fn corpus_transform_8x8_on() {
         height: 32,
         chroma: ChromaFmt::Yuv420,
         n_frames: 2,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_qp_low_cqp() {
     // Main / 1.1 with qp=1 (near lossless). trace: 18 lines.
     // Round 343: confirmed bit-exact (Y + UV all-exact, max diff 0).
@@ -697,12 +641,12 @@ fn corpus_qp_low_cqp() {
         height: 32,
         chroma: ChromaFmt::Yuv420,
         n_frames: 1,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_qp_high_cqp() {
     // Main / 1.1 with qp=51 (maximum). trace: 18 lines.
     // Round 343: confirmed bit-exact (Y + UV all-exact, max diff 0).
@@ -712,7 +656,6 @@ fn corpus_qp_high_cqp() {
         height: 32,
         chroma: ChromaFmt::Yuv420,
         n_frames: 1,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
@@ -720,6 +663,7 @@ fn corpus_qp_high_cqp() {
 // --- High / 4:4:4 / 10-bit profiles ---------------------------------------
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_4_4_4_high() {
     // High 4:4:4 Predictive / 1.0, 8-bit. expected.yuv is packed
     // 32×32×3 bytes (4:4:4 planar). trace: 18 lines.
@@ -733,12 +677,12 @@ fn corpus_4_4_4_high() {
         height: 32,
         chroma: ChromaFmt::Yuv444,
         n_frames: 1,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_intra_only_high444() {
     // High 4:4:4 Predictive / 1.1, all-intra, 2 frames. trace: 35 lines.
     //
@@ -753,7 +697,6 @@ fn corpus_intra_only_high444() {
         height: 32,
         chroma: ChromaFmt::Yuv444,
         n_frames: 2,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
@@ -777,6 +720,7 @@ fn corpus_intra_only_high444() {
 // `QpBdOffsetY=12` extended QP, §8.5.12 dequant at qP'=qP+12, 10-bit
 // deblock) now gates end-to-end.
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_10_bit_high10() {
     evaluate_annex_b(&CorpusCase {
         name: "10-bit-high10",
@@ -784,7 +728,6 @@ fn corpus_10_bit_high10() {
         height: 32,
         chroma: ChromaFmt::Yuv420,
         n_frames: 1,
-        tier: Tier::BitExact,
         // 10-bit samples — 2 bytes per sample, LE u16 storage.
         bytes_per_sample: 2,
     });
@@ -792,11 +735,7 @@ fn corpus_10_bit_high10() {
 
 /// Round-349 milestone guard for the High10 (10-bit) decode path.
 ///
-/// The `corpus_10_bit_high10` scoring stays ReportOnly because the
-/// fixture's left MB column is concealed (see that test's comment), so
-/// it cannot gate bit-exactness. This guard instead asserts the parts of
-/// the 10-bit path that ARE objectively checkable from the bitstream +
-/// spec alone, with no dependence on the concealed reference samples:
+/// Complement the byte-for-byte comparison with checks on sample packing and range.
 ///
 /// 1. The single all-intra frame decodes without error and at the
 ///    declared 32×32 geometry, packed as 2-bytes-per-sample LE-u16
@@ -818,21 +757,13 @@ fn corpus_10_bit_high10() {
 ///    `corpus_10_bit_high10`; this check remains as the targeted,
 ///    self-describing QP_Y guard.
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_10_bit_high10_emits_full_range() {
     const W: usize = 32;
     const H: usize = 32;
     let dir = fixture_dir("10-bit-high10");
     let h264_path = dir.join("input.h264");
-    let h264 = match fs::read(&h264_path) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!(
-                "skip corpus_10_bit_high10_emits_full_range: missing {} ({e})",
-                h264_path.display()
-            );
-            return;
-        }
-    };
+    let h264 = fs::read(&h264_path).unwrap_or_else(|e| panic!("{}: {e}", h264_path.display()));
 
     let mut dec = H264CodecDecoder::new(CodecId::new("h264"));
     let pkt = Packet::new(0, TimeBase::new(1, 25), h264).with_pts(0);
@@ -894,13 +825,8 @@ fn corpus_10_bit_high10_emits_full_range() {
 
     // (4) Right MB column (x∈16..32) regression guard for the eq. 8-309
     // QP_Y fix.
-    let yuv_ref = match fs::read(dir.join("expected.yuv")) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("skip right-column check: missing expected.yuv ({e})");
-            return;
-        }
-    };
+    let yuv_path = dir.join("expected.yuv");
+    let yuv_ref = fs::read(&yuv_path).unwrap_or_else(|e| panic!("{}: {e}", yuv_path.display()));
     assert_eq!(
         yuv_ref.len(),
         frame_bytes,
@@ -943,6 +869,7 @@ fn corpus_10_bit_high10_emits_full_range() {
 }
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_cavlc_444_intra8x8() {
     // High 4:4:4 Predictive / 1.1, CAVLC (`entropy_coding_mode=0`),
     // `transform_8x8_mode=1`, 64×64, 2 all-intra frames dominated by
@@ -957,7 +884,6 @@ fn corpus_cavlc_444_intra8x8() {
         height: 64,
         chroma: ChromaFmt::Yuv444,
         n_frames: 2,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
@@ -969,6 +895,7 @@ fn corpus_cavlc_444_intra8x8() {
 // command). All BitExact except the two decode-gap pins at the end.
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_4_2_2_cabac() {
     // High 4:2:2 / CABAC, 5-frame I/P/B GOP. Byte-exact after the
     // round-410 §8.5.11.2 eq. 8-328 chroma-DC dequant fix (the inter
@@ -979,12 +906,12 @@ fn corpus_4_2_2_cabac() {
         height: 64,
         chroma: ChromaFmt::Yuv422,
         n_frames: 5,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_4_2_2_cavlc() {
     // High 4:2:2 / CAVLC twin of the above (§9.2.1.1 4:2:2 chroma nC).
     evaluate_annex_b(&CorpusCase {
@@ -993,12 +920,12 @@ fn corpus_4_2_2_cavlc() {
         height: 64,
         chroma: ChromaFmt::Yuv422,
         n_frames: 5,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_10_bit_high10_inter() {
     // High 10 inter: 5-frame 10-bit 4:2:0 I/P/B GOP — the inter
     // complement to the all-intra `10-bit-high10` fixture.
@@ -1008,12 +935,12 @@ fn corpus_10_bit_high10_inter() {
         height: 64,
         chroma: ChromaFmt::Yuv420,
         n_frames: 5,
-        tier: Tier::BitExact,
         bytes_per_sample: 2,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_10_bit_high422() {
     // 10-bit 4:2:2 I/P/B — the decisive eq. 8-328 stream: QpBdOffsetC
     // pushes qPDC past 36 at ordinary QPs, so EVERY chroma-DC block
@@ -1025,12 +952,12 @@ fn corpus_10_bit_high422() {
         height: 64,
         chroma: ChromaFmt::Yuv422,
         n_frames: 5,
-        tier: Tier::BitExact,
         bytes_per_sample: 2,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_10_bit_high444() {
     // 10-bit 4:4:4 Predictive I/P/B — chroma coded like luma at
     // BitDepthC=10 (full-res 6-tap chroma MC, luma-style deblock).
@@ -1040,12 +967,12 @@ fn corpus_10_bit_high444() {
         height: 64,
         chroma: ChromaFmt::Yuv444,
         n_frames: 5,
-        tier: Tier::BitExact,
         bytes_per_sample: 2,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_temporal_direct_b() {
     // Main / CABAC, direct=temporal — §8.4.1.2.3 co-located MV scaling
     // (DistScaleFactor) against a real encoder's mode decisions.
@@ -1055,12 +982,12 @@ fn corpus_temporal_direct_b() {
         height: 64,
         chroma: ChromaFmt::Yuv420,
         n_frames: 6,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_weighted_bipred_implicit() {
     // Main / CABAC, weighted_bipred_idc=2 — §8.4.2.3.2 implicit
     // POC-distance weights (the explicit-weights fixture's complement).
@@ -1070,12 +997,12 @@ fn corpus_weighted_bipred_implicit() {
         height: 64,
         chroma: ChromaFmt::Yuv420,
         n_frames: 6,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_scaling_matrix_jvt() {
     // High / CABAC, cqm=jvt + transform_8x8 on an I/P/B GOP — non-flat
     // Table 7-3/7-4 matrices through §8.5.9 on intra AND inter, 4x4
@@ -1086,12 +1013,12 @@ fn corpus_scaling_matrix_jvt() {
         height: 64,
         chroma: ChromaFmt::Yuv420,
         n_frames: 6,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_cavlc_b_slices() {
     // Main / CAVLC with real B-slices — previously B-slices existed in
     // the corpus only under CABAC.
@@ -1101,12 +1028,12 @@ fn corpus_cavlc_b_slices() {
         height: 64,
         chroma: ChromaFmt::Yuv420,
         n_frames: 6,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_mbaff_field_pairs() {
     // MBAFF with REAL field-coded MB pairs (the `mbaff-interlaced`
     // fixture's pairs are all frame-coded). Frame 0 (all-frame-pair
@@ -1128,12 +1055,12 @@ fn corpus_mbaff_field_pairs() {
         height: 128,
         chroma: ChromaFmt::Yuv420,
         n_frames: 3,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_lossless_transform_bypass() {
     // High 4:4:4 Predictive, qpprime_y_zero_transform_bypass_flag=1 at
     // QP'Y == 0 — the §8.5 transform/scaling stages are bypassed
@@ -1148,7 +1075,6 @@ fn corpus_lossless_transform_bypass() {
         height: 32,
         chroma: ChromaFmt::Yuv444,
         n_frames: 2,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
@@ -1175,6 +1101,7 @@ fn corpus_lossless_transform_bypass() {
 // adjustment. Both frames (MBAFF I with all-frame pairs + MBAFF P
 // with a 16x8 partition) now gate BitExact.
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_mbaff_interlaced() {
     evaluate_annex_b(&CorpusCase {
         name: "mbaff-interlaced",
@@ -1182,7 +1109,6 @@ fn corpus_mbaff_interlaced() {
         height: 64,
         chroma: ChromaFmt::Yuv420,
         n_frames: 2,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
@@ -1191,6 +1117,7 @@ fn corpus_mbaff_interlaced() {
 /// both frames without erroring. This is the regression boundary for
 /// the MBAFF slice_data walker + Table 6-4 neighbour derivation.
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_mbaff_interlaced_parses() {
     let case = CorpusCase {
         name: "mbaff-interlaced",
@@ -1198,13 +1125,9 @@ fn corpus_mbaff_interlaced_parses() {
         height: 64,
         chroma: ChromaFmt::Yuv420,
         n_frames: 2,
-        tier: Tier::ReportOnly,
         bytes_per_sample: 1,
     };
-    let Some(results) = decode_annex_b_fixture(&case) else {
-        eprintln!("skip corpus_mbaff_interlaced_parses: fixture missing");
-        return;
-    };
+    let results = decode_annex_b_fixture(&case);
     assert_eq!(
         results.len(),
         2,
@@ -1229,6 +1152,7 @@ fn corpus_mbaff_interlaced_parses() {
 // in `send_packet` get a real stream test, not just a synthetic NAL.
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_iso_mp4_vs_annexb_annexb() {
     // Round 343: confirmed bit-exact via the Annex B framing path
     // (both 32×32 frames Y + UV all-exact, max diff 0).
@@ -1238,12 +1162,12 @@ fn corpus_iso_mp4_vs_annexb_annexb() {
         height: 32,
         chroma: ChromaFmt::Yuv420,
         n_frames: 2,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_iso_mp4_vs_annexb_mp4() {
     // Round 343: confirmed bit-exact via the length-prefixed AVC (avcC)
     // framing path (both 32×32 frames Y + UV all-exact, max diff 0).
@@ -1253,44 +1177,25 @@ fn corpus_iso_mp4_vs_annexb_mp4() {
         height: 32,
         chroma: ChromaFmt::Yuv420,
         n_frames: 2,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     };
     eprintln!(
-        "=== fixture {} ({}x{} {:?}, {} frames, tier {:?}) — MP4 (length-prefixed AVC)",
-        case.name, case.width, case.height, case.chroma, case.n_frames, case.tier
+        "=== fixture {} ({}x{} {:?}, {} frames) — MP4 (length-prefixed AVC)",
+        case.name, case.width, case.height, case.chroma, case.n_frames
     );
 
     let dir = fixture_dir(case.name);
     let mp4_path = dir.join("input.mp4");
     let yuv_path = dir.join("expected.yuv");
-    let mp4 = match fs::read(&mp4_path) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("skip {}: missing {} ({e})", case.name, mp4_path.display());
-            return;
-        }
-    };
-    let yuv_ref = match fs::read(&yuv_path) {
-        Ok(b) => b,
-        Err(e) => {
-            eprintln!("skip {}: missing {} ({e})", case.name, yuv_path.display());
-            return;
-        }
-    };
+    let mp4 = fs::read(&mp4_path).unwrap_or_else(|e| panic!("{}: {e}", mp4_path.display()));
+    let yuv_ref = fs::read(&yuv_path).unwrap_or_else(|e| panic!("{}: {e}", yuv_path.display()));
 
     // Inline ISO BMFF walker (avoids a dev-dep on oxideav-mp4): pull
     // avcC out of the avc1 sample entry and reassemble per-sample byte
     // ranges from stsz + stco + stsc. Fixture is single-track,
     // single-chunk faststart, so the layout is simple enough to walk
     // directly. See ISO/IEC 14496-12 §8.x for the box semantics.
-    let mp4_data = match parse_minimal_mp4_avc(&mp4) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("skip {}: MP4 walk failed: {e}", case.name);
-            return;
-        }
-    };
+    let mp4_data = parse_minimal_mp4_avc(&mp4).expect("parse MP4 fixture");
     eprintln!(
         "  MP4 walker: {} samples, avcC extradata: {} bytes (length_size={})",
         mp4_data.samples.len(),
@@ -1309,10 +1214,6 @@ fn corpus_iso_mp4_vs_annexb_mp4() {
         dec.flush().map_err(|e| format!("flush: {e}"))?;
         Ok(())
     });
-    let results = match results {
-        Some(r) => r,
-        None => return,
-    };
     evaluate_results(&case, results);
 }
 
@@ -1636,6 +1537,7 @@ fn find_box<'a>(container: &'a [u8], target: &[u8; 4]) -> Result<(&'a [u8], usiz
 // --- Round-413 corpus extension (fixtures 30-31) ---------------------------
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_mbaff_field_8x8t() {
     // High profile MBAFF with FIELD-coded pairs AND transform_8x8_mode:
     // pins the §8.5.7 Table 8-14 8x8 FIELD inverse scan and the
@@ -1648,12 +1550,12 @@ fn corpus_mbaff_field_8x8t() {
         height: 128,
         chroma: ChromaFmt::Yuv420,
         n_frames: 3,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_mbaff_field_cavlc() {
     // Main profile CAVLC MBAFF with FIELD-coded pairs — pins the
     // §9.2.1 CAVLC decode path under MBAFF (the corpus previously
@@ -1674,7 +1576,6 @@ fn corpus_mbaff_field_cavlc() {
         height: 128,
         chroma: ChromaFmt::Yuv420,
         n_frames: 3,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
@@ -1690,6 +1591,7 @@ fn corpus_mbaff_field_cavlc() {
 // the conformance contract these tests gate against.
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_paff_i_fields() {
     // 6 intra field pictures (IDR top + non-IDR I bottom sharing
     // frame_num=0 per §7.4.3, then I/I reference pairs). Pins the
@@ -1703,12 +1605,12 @@ fn corpus_paff_i_fields() {
         height: 96,
         chroma: ChromaFmt::Yuv420,
         n_frames: 3,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_paff_p_fields() {
     // P/P reference field pairs after the IDR pair, single active L0
     // ref. Pins the §8.2.4.2.2 + §8.2.4.2.5 field reference-list
@@ -1724,12 +1626,12 @@ fn corpus_paff_p_fields() {
         height: 96,
         chroma: ChromaFmt::Yuv420,
         n_frames: 4,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_paff_frame_refs() {
     // An IDR full-height FRAME picture, then P field pairs whose
     // frame-1 references are the parity FIELDS of that stored frame —
@@ -1743,12 +1645,12 @@ fn corpus_paff_frame_refs() {
         height: 96,
         chroma: ChromaFmt::Yuv420,
         n_frames: 3,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_paff_p_crossparity() {
     // Frame 0's bottom field is a P field referencing the IDR TOP
     // field — the §8.2.4.2.5 second-field fall-through when the
@@ -1762,12 +1664,12 @@ fn corpus_paff_p_crossparity() {
         height: 96,
         chroma: ChromaFmt::Yuv420,
         n_frames: 3,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
 
 #[test]
+#[ignore = "requires the separate docs/video/h264/fixtures checkout"]
 fn corpus_paff_mixed_frame_field() {
     // Field pair, then a full-height I FRAME picture
     // (field_pic_flag=0), then another field pair — the
@@ -1780,7 +1682,6 @@ fn corpus_paff_mixed_frame_field() {
         height: 96,
         chroma: ChromaFmt::Yuv420,
         n_frames: 3,
-        tier: Tier::BitExact,
         bytes_per_sample: 1,
     });
 }
