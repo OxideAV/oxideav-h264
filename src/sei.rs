@@ -1435,7 +1435,7 @@ impl Atsc1UserIdentifier {
 pub enum Atsc1UserData {
     /// `user_data_type_code == 0x03` — MPEG_cc_data() per Table 6.10.
     ///
-    /// The cc_data() inner bytes are normatively defined in CEA-708 [1]
+    /// The cc_data() inner bytes are normatively defined in CEA-708 `[1]`
     /// Table 2, which is *not* present in this docs tree. We surface the
     /// raw cc_data() byte string (with the trailing marker_bits == 0xFF
     /// preserved) so callers that have a CEA-708 parser handy can drive
@@ -2972,7 +2972,7 @@ pub fn parse_stereo_video_info(payload: &[u8]) -> Result<StereoVideoInfo, SeiErr
 /// ```
 ///
 /// Note on slice_group_id width: §D.1.20 specifies `u(v)` for
-/// slice_group_id[i] with `v = Ceil(Log2(num_slice_groups_minus1 + 1))`
+/// `slice_group_id[i]` with `v = Ceil(Log2(num_slice_groups_minus1 + 1))`
 /// per the active PPS. We accept the width hint via [`SeiContext`]
 /// (`num_slice_groups`); when the field is missing or `<= 1` the §D.2.20
 /// width collapses to 0 bits and no slice_group_id is read.
@@ -3406,9 +3406,9 @@ pub fn parse_film_grain_characteristics(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ContentColourVolumePrimary {
-    /// ccv_primaries_x[ c ] — CIE 1931 x, units of 0.00002.
+    /// `ccv_primaries_x[ c ]` — CIE 1931 x, units of 0.00002.
     pub x: i32,
-    /// ccv_primaries_y[ c ] — CIE 1931 y, units of 0.00002.
+    /// `ccv_primaries_y[ c ]` — CIE 1931 y, units of 0.00002.
     pub y: i32,
 }
 
@@ -3606,7 +3606,7 @@ pub struct ColourRemapLutEntry {
 pub struct ColourRemapMatrix {
     /// log2_matrix_denom — base-2 log of the shared denominator, 0..=15.
     pub log2_matrix_denom: u8,
-    /// colour_remap_coeffs[ c ][ i ], row-major (c outer, i inner). Each
+    /// `colour_remap_coeffs[ c ][ i ]`, row-major (c outer, i inner). Each
     /// value is in [-2^15, 2^15 - 1].
     pub coeffs: [[i32; 3]; 3],
 }
@@ -6817,7 +6817,7 @@ fn read_alt_depth_prec(r: &mut BitReader<'_>, field: &'static str) -> Result<u8,
 ///   reserved 127, explicit mantissa length).
 /// * intrinsic / extrinsic scalars use [`FloatComponent`] (exponent
 ///   u(6), reserved 63, prec-derived mantissa width via
-///   [`mantissa_width_g1325`], shared with §G.13.2.5).
+///   `mantissa_width_g1325`, shared with §G.13.2.5).
 ///
 /// Non-zero `depth_type` values are reserved; the body is not parsed
 /// (graceful ignore per §H.13.2.6).

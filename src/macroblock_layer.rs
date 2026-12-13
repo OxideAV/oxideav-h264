@@ -15,7 +15,7 @@
 //! * Table 7-17 / 7-18 (sub_mb_type in P and B).
 //! * §9.1.2 `me(v)` + Tables 9-4(a)/(b) for coded_block_pattern in CAVLC.
 //! * §7.3.5.3 residual (plus §7.3.5.3.1 residual_block_cavlc — handled
-//!   via [`crate::cavlc`] helpers).
+//!   via `crate::cavlc` helpers).
 //!
 //! What is NOT covered and the justified shortcuts:
 //!
@@ -734,7 +734,7 @@ pub struct MbPred {
     /// `NumMbPart` partitions.
     pub ref_idx_l0: PartList<u32>,
     pub ref_idx_l1: PartList<u32>,
-    /// MVD[mb_part][component] per partition (list 0 / list 1).
+    /// `MVD[mb_part][component]` per partition (list 0 / list 1).
     pub mvd_l0: PartList<[i32; 2]>,
     pub mvd_l1: PartList<[i32; 2]>,
 }

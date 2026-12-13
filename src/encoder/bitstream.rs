@@ -1,6 +1,6 @@
 //! §7.2 — bitstream writer (encoder side).
 //!
-//! Mirror of [`crate::bitstream::BitReader`] for the encoder. Writes bits
+//! Mirror of `crate::bitstream::BitReader` for the encoder. Writes bits
 //! MSB-first within each byte, supports the same descriptors used by the
 //! parser:
 //!

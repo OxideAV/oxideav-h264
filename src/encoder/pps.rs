@@ -15,7 +15,7 @@
 //! per-slice `pred_weight_table()` syntax (§7.3.3.2) for B-slices and
 //! makes the decoder use §8.4.2.3.2 explicit weighted prediction. The
 //! encoder pairs this with a least-squares weight selector (see
-//! [`crate::encoder::compute_explicit_bipred_weights`]) and a matching
+//! `crate::encoder::compute_explicit_bipred_weights`) and a matching
 //! merge in `build_b_predictors` to keep the local recon bit-equivalent
 //! to what the decoder will produce.
 

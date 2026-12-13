@@ -142,7 +142,7 @@ pub enum RcFrameKind {
     /// distortion does not propagate (nothing references it), the
     /// controller quantises it coarser than the anchors: its bit
     /// target is scaled so the resulting quantiser step lands
-    /// [`B_QP_OFFSET`] QP above the P pictures' (λ-scaled hierarchy
+    /// `B_QP_OFFSET` QP above the P pictures' (λ-scaled hierarchy
     /// — the §8.5.9 step doubles every 6 QP, so a fixed step ratio
     /// IS a fixed QP offset).
     B,

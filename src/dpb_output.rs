@@ -24,7 +24,7 @@
 //! module compiles independently of the still-in-flight `picture::Picture`
 //! rewrite. Once `picture.rs` is filled in, callers parameterise this
 //! queue with `OutputEntry<crate::picture::Picture>` (or the type alias
-//! [`DefaultDpbOutput`]) and nothing else changes — ordering decisions
+//! `DefaultDpbOutput`) and nothing else changes — ordering decisions
 //! use the explicit `pic_order_cnt` + `frame_num` carried alongside.
 
 #![allow(dead_code)]

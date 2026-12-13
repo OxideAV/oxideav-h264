@@ -55,7 +55,7 @@ impl FieldPicSignal {
     }
 }
 
-/// Configuration for [`build_idr_i_slice_header_rbsp`]. Holds only the
+/// Configuration for `build_idr_i_slice_header_rbsp`. Holds only the
 /// slice-header fields. Caller appends `slice_data()` and trailing bits.
 #[derive(Debug, Clone, Copy)]
 pub struct IdrSliceHeaderConfig<'a> {

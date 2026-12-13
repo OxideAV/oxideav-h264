@@ -190,7 +190,7 @@ pub fn register_codecs(reg: &mut CodecRegistry) {
 /// convention every sibling crate now follows. Direct callers that need
 /// only the codec sub-registry can keep using [`register_codecs`].
 ///
-/// Also wired into [`oxideav_meta::register_all`] via the
+/// Also wired into `oxideav_meta::register_all` via the
 /// [`oxideav_core::register!`] macro below.
 #[cfg(feature = "registry")]
 pub fn register(ctx: &mut RuntimeContext) {

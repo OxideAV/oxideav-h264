@@ -29,7 +29,7 @@ use crate::reconstruct::deblock_picture_full;
 use crate::sample_plane::Samples;
 
 /// Per-MB facts the deblock walker reads from [`MbInfo`]. The encoder
-/// fills one of these per MB as it encodes; [`build_mb_grid`] turns
+/// fills one of these per MB as it encodes; `build_mb_grid` turns
 /// the array into a fully-populated [`MbGrid`].
 ///
 /// Round 14 scope (intra-only, single slice):

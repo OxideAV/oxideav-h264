@@ -1,5 +1,5 @@
 //! §9.3 — CABAC per-syntax-element **encoder** binarisations and ctxIdx
-//! derivation. Mirror of [`crate::cabac_ctx`] (the decoder side).
+//! derivation. Mirror of `crate::cabac_ctx` (the decoder side).
 //!
 //! The decoder defines, for each syntax element:
 //! * a binarisation (TU / U / FL / UEGk / mb_type lookup tables), and
@@ -294,7 +294,7 @@ pub fn encode_mb_type_p(
 /// * 22 — B_8x8          (bin string "1 1 1 1 1 1")
 /// * 23..=48 — intra (B intra prefix "1 1 1 1 0 1" + Table 9-36 suffix at offset=32)
 ///
-/// Mirror of [`crate::cabac_ctx::decode_mb_type_b`].
+/// Mirror of `crate::cabac_ctx::decode_mb_type_b`.
 pub fn encode_mb_type_b(
     enc: &mut CabacEncoder,
     ctxs: &mut CabacContexts,
@@ -722,9 +722,9 @@ pub fn encode_intra_chroma_pred_mode(
 /// §9.3.3.1.1.10 — encode `transform_size_8x8_flag` (FL cMax=1,
 /// ctxIdxOffset=399). `condTermFlagN = 1` iff the neighbour MB is
 /// available and its own `transform_size_8x8_flag` is 1; the caller
-/// carries those through [`NeighbourCtx::left_transform_8x8`] /
-/// [`NeighbourCtx::above_transform_8x8`]. Mirror of
-/// [`crate::cabac_ctx::decode_transform_size_8x8_flag`].
+/// carries those through `NeighbourCtx::left_transform_8x8` /
+/// `NeighbourCtx::above_transform_8x8`. Mirror of
+/// `crate::cabac_ctx::decode_transform_size_8x8_flag`.
 pub fn encode_transform_size_8x8_flag(
     enc: &mut CabacEncoder,
     ctxs: &mut CabacContexts,

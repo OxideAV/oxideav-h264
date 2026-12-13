@@ -584,8 +584,8 @@ pub fn quantize_chroma_dc_422_w(coeff: &[i32; 8], qp_c: i32, is_intra: bool, w00
 /// [`crate::transform::inverse_hadamard_chroma_dc_422`].
 ///
 /// Decoder mapping (verbatim from §8.5.4):
-///   c[0,0]=L[0], c[0,1]=L[2], c[1,0]=L[1], c[1,1]=L[5],
-///   c[2,0]=L[3], c[2,1]=L[6], c[3,0]=L[4], c[3,1]=L[7]
+///   `c[0,0]`=`L[0]`, `c[0,1]`=`L[2]`, `c[1,0]`=`L[1]`, `c[1,1]`=`L[5]`,
+///   `c[2,0]`=`L[3]`, `c[2,1]`=`L[6]`, `c[3,0]`=`L[4]`, `c[3,1]`=`L[7]`
 pub fn scan_chroma_dc_422(rowmajor_4x2: &[i32; 8]) -> [i32; 8] {
     let c00 = rowmajor_4x2[0];
     let c01 = rowmajor_4x2[1];

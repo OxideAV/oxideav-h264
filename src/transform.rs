@@ -58,7 +58,7 @@ pub fn qp_bd_offset(bit_depth_minus8: u32) -> i32 {
 // ---------------------------------------------------------------------------
 
 /// §8.5.8 / Table 8-15 — maps qPI (any value) to QPc.
-/// For qPI < 30, the mapping is identity; for qPI ∈ [30,51] a table
+/// For qPI < 30, the mapping is identity; for qPI ∈ `[30,51]` a table
 /// lookup is used. Negative qPI values are returned unchanged because
 /// the encoder is allowed to take qPI below zero (QpBdOffset range).
 /// The caller is expected to have performed any required clipping.
@@ -829,7 +829,7 @@ fn check_bit_depth(bit_depth: u32) -> Result<(), TransformError> {
 }
 
 /// §8.5.12 — scaling + inverse transform for a single 4x4 residual
-/// block. `coeffs` is row-major (c[i,j] = coeffs[i*4+j]). `scaling_list`
+/// block. `coeffs` is row-major (`c[i,j]` = `coeffs[i*4+j]`). `scaling_list`
 /// is row-major weight_scale values (typically all 16s when scaling
 /// matrices are not signalled).
 pub fn inverse_transform_4x4(
@@ -846,7 +846,7 @@ pub fn inverse_transform_4x4(
     Ok(inverse_core_4x4_sparse(&d))
 }
 
-/// §8.5.12 with Intra_16x16 luma AC / chroma AC semantics: c[0,0] is a
+/// §8.5.12 with Intra_16x16 luma AC / chroma AC semantics: `c[0,0]` is a
 /// pre-scaled DC value supplied by the caller (from §8.5.10 / §8.5.11)
 /// and must not be rescaled here.
 pub fn inverse_transform_4x4_dc_preserved(
@@ -1060,7 +1060,7 @@ pub fn intra_bypass_dpcm(r: &mut [i32], n_w: usize, n_h: usize, hor_pred_flag: b
 /// 16 DC coefficients of an Intra_16x16 luma macroblock, then scale
 /// each output per Eq. 8-321 / 8-322. The returned `dcY` array is
 /// arranged row-major and is meant to be plugged back into each 4x4
-/// sub-block as its c[0,0] entry (see §8.5.2 step 2a).
+/// sub-block as its `c[0,0]` entry (see §8.5.2 step 2a).
 pub fn inverse_hadamard_luma_dc_16x16(
     dc_coeffs: &[i32; 16],
     qp: i32,
@@ -1144,7 +1144,7 @@ pub fn inverse_hadamard_luma_dc_16x16(
 /// `scaling_list_dc_entry` is LevelScale4x4(qp_c%6, 0, 0) worth of
 /// state — callers must pass `scaling_list[0] * normAdjust4x4(qp%6,0,0)`;
 /// the helper below recomputes it from a flat scaling list entry if
-/// desired via [`level_scale_4x4`].
+/// desired via `level_scale_4x4`.
 pub fn inverse_hadamard_chroma_dc_420(
     dc_coeffs: &[i32; 4],
     qp: i32,
@@ -1217,10 +1217,10 @@ pub fn inverse_hadamard_chroma_dc_420(
 /// pass the coefficient list verbatim — NOT a pre-scanned matrix.
 ///
 /// The returned array is laid out as row-major (4 rows × 2 cols):
-///   [dcC[0,0], dcC[0,1],
-///    dcC[1,0], dcC[1,1],
-///    dcC[2,0], dcC[2,1],
-///    dcC[3,0], dcC[3,1]].
+///   [`dcC[0,0]`, `dcC[0,1]`,
+///    `dcC[1,0]`, `dcC[1,1]`,
+///    `dcC[2,0]`, `dcC[2,1]`,
+///    `dcC[3,0]`, `dcC[3,1]`].
 pub fn inverse_hadamard_chroma_dc_422(
     dc_coeffs: &[i32; 8],
     qp: i32,

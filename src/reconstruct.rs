@@ -1096,7 +1096,7 @@ fn parallel_inter_eligible(slice_header: &SliceHeader, sps: &Sps, pps: &Pps) -> 
 /// 3. in decoding order, the intra macroblocks, whose §8.3 prediction
 ///    reads the (now complete) neighbouring samples.
 ///
-/// With `threads <= 1`, or a slice [`parallel_inter_eligible`] rejects,
+/// With `threads <= 1`, or a slice `parallel_inter_eligible` rejects,
 /// this is exactly [`reconstruct_slice_no_deblock`]. If a macroblock
 /// fails, the slice stops at the first failing macroblock in decoding
 /// order like the serial path does; samples of inter macroblocks after
@@ -1454,7 +1454,7 @@ pub fn deblock_picture_full(
 
 /// [`deblock_picture_full`] on up to `threads` workers. A non-MBAFF
 /// picture (ChromaArrayType 0, 1 or 2) is filtered by macroblock row in
-/// a wavefront (see [`deblock_rows_threaded`]); the output equals the
+/// a wavefront (see `deblock_rows_threaded`); the output equals the
 /// serial filter's for every `threads`.
 #[allow(clippy::too_many_arguments)]
 pub fn deblock_picture_full_threaded(

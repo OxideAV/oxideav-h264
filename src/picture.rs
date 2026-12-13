@@ -116,7 +116,7 @@ pub struct Picture {
     /// §8.4.1.2.1 Table 8-6 — set on a [`Picture::field_view`] of a
     /// stored FRAME (the view's parity). When `RefPicList1[ 0 ]` of a
     /// field slice resolves to such a view, colPic is "the frame
-    /// containing RefPicList1[ 0 ]": the view carries the FRAME's
+    /// containing `RefPicList1[ 0 ]`": the view carries the FRAME's
     /// motion grids / coding struct / reference-list snapshots so the
     /// temporal-direct derivation can address it in frame coordinates.
     pub view_of_frame_parity: Option<u8>,

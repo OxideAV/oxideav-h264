@@ -8,8 +8,8 @@
 //!   of the diagonal "j" position is two 6-tap FIRs (one row, one
 //!   column on intermediates).
 //! * [`interpolate_chroma`] — bilinear chroma interpolation (§8.4.2.2.2).
-//! * [`inverse_transform_4x4`] — 4×4 integer DCT + dequant (§8.5.12).
-//! * [`inverse_transform_8x8`] — 8×8 integer DCT + dequant (§8.5.13).
+//! * `inverse_transform_4x4` — 4×4 integer DCT + dequant (§8.5.12).
+//! * `inverse_transform_8x8` — 8×8 integer DCT + dequant (§8.5.13).
 //!
 //! Layout (matches `oxideav-mpeg4video`):
 //!
@@ -18,7 +18,7 @@
 //! * [`chunked`] — stable-Rust "manual SIMD" built from fixed-size
 //!   `[i32; 8]` chunks that LLVM lowers to AVX2 / NEON / SSE on
 //!   release builds. This is the default path on stable.
-//! * [`portable`] — `std::simd` paths behind the `nightly` feature flag.
+//! * `portable` — `std::simd` paths behind the `nightly` feature flag.
 //!
 //! Public entry points dispatch at compile time via `cfg`. The chunked
 //! and portable implementations must agree with the scalar path

@@ -9,7 +9,7 @@
 //! per §8.4.2.2.1 eq. 8-250..8-261 — they are bilinear averages of
 //! the integer / half-pel samples that the round-17 path already
 //! computes. We never re-implement the formulas here: the encoder
-//! invokes [`interpolate_luma`] (the same routine the decoder calls)
+//! invokes `interpolate_luma` (the same routine the decoder calls)
 //! with the chosen `(xFrac, yFrac)` ∈ {0, 1, 2, 3}², so encoder and
 //! decoder agree bit-for-bit on the predictor for any sub-pel MV the
 //! encoder picks.
@@ -35,7 +35,7 @@
 //! Reference-picture edge replication is via §8.4.2.2.1 eq. 8-239 /
 //! 8-240. The integer-pel SAD path uses local clamping; the half- and
 //! quarter-pel paths inherit replication from
-//! [`inter_pred::interpolate_luma`].
+//! `inter_pred::interpolate_luma`.
 //!
 //! Round-19 adds **per-8x8 ME** ([`search_quarter_pel_8x8`]) for the
 //! 4MV / P_8x8 path: same three-stage refinement, but on each 8×8
@@ -250,7 +250,7 @@ fn sad_16x16_at_qpel(
 /// tries the 8 surrounding **half-pel** offsets `(±2, 0)`, `(0, ±2)`,
 /// `(±2, ±2)` (still in quarter-pel units, so `±2` = ½-pel). The 6-tap
 /// interpolator from §8.4.2.2.1 (eq. 8-241..8-247) is applied via
-/// [`interpolate_luma`]. Returns the best MV by SAD; ties prefer the
+/// `interpolate_luma`. Returns the best MV by SAD; ties prefer the
 /// smaller (|mvd_x| + |mvd_y|) magnitude relative to PredMV at (0, 0)
 /// to keep mvd-bit cost low.
 ///
@@ -373,7 +373,7 @@ pub fn search_half_pel_16x16(
 /// `(±1, ±1)` (in quarter-pel units). The fractional position
 /// `(xFrac, yFrac) = (mv_qpel_x & 3, mv_qpel_y & 3)` selects one of the
 /// 16 sub-pel positions in §8.4.2.2.1 eq. 8-243 .. 8-261. The
-/// interpolator from [`interpolate_luma`] handles all 16 cases
+/// interpolator from `interpolate_luma` handles all 16 cases
 /// uniformly, so the encoder picks the same predictor the decoder will
 /// derive at decode time.
 ///

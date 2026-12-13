@@ -4,9 +4,9 @@
 //! SEI, …) in a *NAL unit* — a 1-byte header plus an RBSP body. This
 //! module provides:
 //!
-//! * [`split_annex_b`] — Annex B byte-stream splitter (looks for the
+//! * `split_annex_b` — Annex B byte-stream splitter (looks for the
 //!   `0x000001` / `0x00000001` start code prefix).
-//! * [`split_avcc`] — length-prefixed AVCC framing (used inside
+//! * `split_avcc` — length-prefixed AVCC framing (used inside
 //!   `avcC` boxes / MKV `V_MPEG4/ISO/AVC` track private data).
 //! * [`parse_nal_unit`] — parse the 1-byte NAL header (§7.4.1) and
 //!   strip the `emulation_prevention_three_byte`s (§7.4.1.1) to expose

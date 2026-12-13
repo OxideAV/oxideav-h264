@@ -8,7 +8,7 @@
 //! 1. **CABAC bootstrap**: when `entropy_coding_mode_flag == 1`, parse
 //!    `cabac_alignment_one_bit`s until byte aligned, then instantiate
 //!    the CABAC engine and per-slice contexts
-//!    ([`crate::cabac::CabacDecoder::new`] + [`CabacContexts::init`]).
+//!    (`crate::cabac::CabacDecoder::new` + `CabacContexts::init`).
 //!
 //! 2. **`CurrMbAddr` seeding**: starts at
 //!    `first_mb_in_slice * (1 + MbaffFrameFlag)`
@@ -21,7 +21,7 @@
 //!    - `mb_skip_run` (CAVLC, non-I/SI slices): a `ue(v)` counting how
 //!      many MBs to skip before the next coded MB.
 //!    - `mb_skip_flag` (CABAC, non-I/SI slices): decoded via
-//!      [`crate::cabac_ctx::decode_mb_skip_flag`].
+//!      `crate::cabac_ctx::decode_mb_skip_flag`.
 //!    - `mb_field_decoding_flag`: read per §7.3.4 when
 //!      `MbaffFrameFlag == 1` and
 //!      `(CurrMbAddr % 2 == 0 || (CurrMbAddr % 2 == 1 && prevMbSkipped))`.
@@ -34,7 +34,7 @@
 //! 4. **Termination**:
 //!    - CAVLC: loop while `more_rbsp_data()`.
 //!    - CABAC: decode `end_of_slice_flag` via
-//!      [`crate::cabac_ctx::decode_end_of_slice_flag`] after each MB.
+//!      `crate::cabac_ctx::decode_end_of_slice_flag` after each MB.
 //!      In MBAFF, `end_of_slice_flag` is only decoded when
 //!      `CurrMbAddr % 2 == 1` (top-of-pair always continues to bottom,
 //!      per §7.3.4).
@@ -141,7 +141,7 @@ fn slice_kind(slice_type: SliceType) -> SliceKind {
 /// `bit_cursor_bits` pinpoint the position within `rbsp` where
 /// slice_data() begins — i.e. the byte offset of the next bit plus
 /// the MSB-first bit index within that byte (matching the convention
-/// used by [`BitReader::position`]).
+/// used by `BitReader::position`).
 pub fn parse_slice_data(
     rbsp: &[u8],
     bit_cursor_bytes: usize,

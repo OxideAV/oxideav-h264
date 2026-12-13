@@ -504,7 +504,7 @@ pub struct EncoderConfig {
     ///   * Selects per-slice (luma_weight_l0, luma_weight_l1,
     ///     luma_offset_l0, luma_offset_l1) at `luma_log2_weight_denom = 5`
     ///     via the §8.4.2.3.2 forward least-squares fit
-    ///     ([`compute_explicit_bipred_weights`]).
+    ///     (`compute_explicit_bipred_weights`).
     ///   * Replaces the bipred merge in `build_b_predictors` with the
     ///     §8.4.2.3.2 eq. 8-276 explicit formula so the local recon
     ///     stays bit-equivalent to what the decoder produces.
@@ -656,7 +656,7 @@ pub struct EncoderConfig {
     /// is unaffected; `cbp_luma` keeps the §7.4.5.1 Table 7-11 value
     /// (`15` whenever any AC remains non-zero across the MB).
     ///
-    /// Default is `false` because the [`trellis_quant`] rate model is
+    /// Default is `false` because the `trellis_quant` rate model is
     /// calibrated for inter blockCats and tends to *enlarge* dense
     /// intra IDR streams at low QP on textured content (the
     /// open-loop deadzone is already near-optimal on Intra_16x16 AC at
@@ -686,8 +686,8 @@ pub struct EncoderConfig {
     /// AC-vs-DC-only distinction depends only on whether any AC remains
     /// non-zero across the MB).
     ///
-    /// Default is `false` for the same reason as [`trellis_quant_intra`]:
-    /// the [`trellis_quant`] rate model is calibrated for inter
+    /// Default is `false` for the same reason as `trellis_quant_intra`:
+    /// the `trellis_quant` rate model is calibrated for inter
     /// blockCat 2 and can enlarge dense intra chroma AC at low QP. The
     /// flag is wired so a future round can re-calibrate the rate model
     /// for blockCats 4 (ChromaACLevel @ 4:2:0) / 1 (Intra16x16AC @ 4:4:4
@@ -8913,7 +8913,7 @@ impl Encoder {
 ///
 /// `pic_order_cnt` (round-24) is the picture order count this reference
 /// was assigned at encode time, needed by §8.4.1.2.3 temporal direct
-/// derivation (the POCs of pic0 = L0[refIdxL0] and pic1 = L1[0] feed
+/// derivation (the POCs of pic0 = `L0[refIdxL0]` and pic1 = `L1[0]` feed
 /// the `tb` / `td` distance computation). For IDR derived from
 /// `EncodedIdr` it defaults to 0 (POC type 0, IDR's
 /// `pic_order_cnt_lsb` is forced to 0). For P derived from

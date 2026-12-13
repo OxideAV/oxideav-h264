@@ -136,7 +136,7 @@ pub struct DpbEntry {
     /// stays the FRAME-level marking (§8.2.5.4.1: unmarking one field
     /// also unmarks the frame/pair, "but the marking of the other
     /// field is not changed") — keep the two in sync through
-    /// [`DpbEntry::set_field_marking`] / [`DpbEntry::mark_all`] /
+    /// `DpbEntry::set_field_marking` / `DpbEntry::mark_all` /
     /// [`DpbEntry::sync_field_markings`].
     pub field_markings: [RefMarking; 2],
 }
@@ -470,7 +470,7 @@ pub fn init_ref_pic_list_p(
 ///   2.  Then long-term refs, sorted by ascending `LongTermPicNum`.
 ///
 /// Plus the tie-breaker: if `RefPicList1 == RefPicList0` and the list
-/// has more than one entry, swap positions [0] and [1] of List1.
+/// has more than one entry, swap positions `[0]` and `[1]` of List1.
 pub fn init_ref_pic_lists_b(
     dpb: &[DpbEntry],
     current_poc: i32,

@@ -192,7 +192,7 @@ pub enum MvpredShape {
 ///   * C→D substitution (eq. 8-214..8-216): when the physical
 ///     neighbour C is not available, the above-left neighbour D
 ///     substitutes for C. Callers that can supply D should populate
-///     [`MvpredInputs::neighbour_d`]; callers that don't track D
+///     `MvpredInputs::neighbour_d`; callers that don't track D
 ///     may leave it at the default (`NeighbourMv::UNAVAILABLE`), in
 ///     which case the existing behaviour is preserved (C stays
 ///     unavailable and contributes (0,0) per §8.4.1.3.2).
@@ -498,7 +498,7 @@ pub fn derive_p_skip_mv_with_d(
 /// The caller supplies the A/B/C neighbour (mv, refIdx) pairs for
 /// both lists. This function does NOT perform the colZeroFlag /
 /// temporal-reference-list checks of §8.4.1.2.2 steps 5..onward
-/// (those require information about RefPicList1[0] that is beyond
+/// (those require information about `RefPicList1[0]` that is beyond
 /// the scope of this module). It returns the (refIdxL0, mvL0,
 /// refIdxL1, mvL1) assuming the colZeroFlag / directZeroPredictionFlag
 /// branches that force an MV to zero are not triggered. For those

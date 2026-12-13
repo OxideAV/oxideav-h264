@@ -82,8 +82,8 @@ pub enum PairMode {
     /// Every pair field-coded (`mb_field_decoding_flag = 1`).
     AllField,
     /// Per-pair vertical-activity decision: field when the summed
-    /// same-field row gradient (|y[r] − y[r+2]|) undercuts the frame
-    /// row gradient (|y[r] − y[r+1]|) over the pair — the classic
+    /// same-field row gradient (|`y[r]` − `y[r+2]`|) undercuts the frame
+    /// row gradient (|`y[r]` − `y[r+1]`|) over the pair — the classic
     /// inter-field-motion detector.
     Adaptive,
     /// Checkerboard (pair parity), exercising every §6.4.12.2

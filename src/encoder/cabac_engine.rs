@@ -1,6 +1,6 @@
 //! §9.3 — CABAC arithmetic **encoder** engine.
 //!
-//! Mirror image of the decoder engine in [`crate::cabac`]. Implements the
+//! Mirror image of the decoder engine in `crate::cabac`. Implements the
 //! three primitives an H.264 CABAC encoder needs:
 //!
 //! * §9.3.4.2 — `EncodeDecision`  (the inverse of §9.3.3.2.1).
@@ -9,13 +9,13 @@
 //! * §9.3.4.4 — `RenormE` + carry-propagation handling.
 //!
 //! The state-transition tables and per-syntax (`m`, `n`) initialisation
-//! tables are shared with the decoder via [`crate::cabac::TRANS_IDX_MPS`],
-//! [`crate::cabac::TRANS_IDX_LPS`], and [`crate::cabac::RANGE_TAB_LPS`]
+//! tables are shared with the decoder via `crate::cabac::TRANS_IDX_MPS`,
+//! `crate::cabac::TRANS_IDX_LPS`, and `crate::cabac::RANGE_TAB_LPS`
 //! — the encoder advances the same state machine in the same direction
 //! after each bin, just from the writer's perspective.
 //!
 //! Output is the byte stream that, when fed back to the decoder engine
-//! in [`crate::cabac::CabacDecoder`], reproduces the exact bin sequence
+//! in `crate::cabac::CabacDecoder`, reproduces the exact bin sequence
 //! that was encoded. The caller is responsible for invoking
 //! `EncodeFinish` (via [`CabacEncoder::finish`]) before reading
 //! `into_bytes` — that flushes the residual `low` register and any

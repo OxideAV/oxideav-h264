@@ -1,6 +1,6 @@
 //! §9.2 — CAVLC entropy coding (encoder side).
 //!
-//! Inverse of [`crate::cavlc`]: instead of reading bits to determine the
+//! Inverse of `crate::cavlc`: instead of reading bits to determine the
 //! coefficient block, we encode an already-quantized coefficient block
 //! into bits per §9.2.1 .. §9.2.4.
 //!
@@ -67,7 +67,7 @@ fn encode_coeff_token_in(
 }
 
 /// §9.2.2 — encode one non-trailing-ones level value. Mirrors
-/// [`crate::cavlc::decode_level`] step-by-step. Returns the updated
+/// `crate::cavlc::decode_level` step-by-step. Returns the updated
 /// `suffix_length` for the next iteration (per §9.2.2 steps 9–10).
 pub fn encode_level(
     w: &mut BitWriter,
