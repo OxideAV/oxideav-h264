@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1](https://github.com/OxideAV/oxideav-h264/compare/v0.2.0...v0.2.1) - 2026-12-13
+
+### Other
+
+- Require staged inputs for supplementary corpus comparisons
+- Require all frames and complete references in opt-in corpus tests
+- Repair rustdoc links and mark literal notation as code
+
 ## [0.2.0](https://github.com/OxideAV/oxideav-h264/compare/v0.1.13...v0.2.0) - 2026-12-07
 
 ### Other
