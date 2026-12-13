@@ -1,13 +1,13 @@
+//! Run the separate corpus checks with `cargo test --test integration_conformance -- --ignored`.
+//!
 //! Pixel-accuracy conformance harness for the `oxideav-h264` decoder.
 //!
 //! Uses `ffmpeg` (as an external black-box tool on PATH) to produce a
 //! reference YUV dump, decodes the same Annex B stream with our decoder,
 //! and compares the two frame-by-frame.
 //!
-//! Pure-Rust harness (no `unsafe`, no extra crates beyond the std). If
-//! ffmpeg is missing or a sample isn't available, the test prints a
-//! `skip:` line and returns cleanly — CI without those fixtures keeps
-//! passing.
+//! The four staged JVT streams require the separate corpus and ffmpeg.
+//! Other developer probes may use individual paths outside that checkout.
 //!
 //! Policy for this first pass:
 //! - Frame-count equality is a **hard assert** (mismatched frame counts
@@ -1592,8 +1592,7 @@ jvt_test!(
 // black-box decoder on PATH (the docs staging pinned the digests of
 // both the streams and the upstream reference YUVs; the black-box
 // decode was verified byte-identical to the upstream references at
-// staging time). Tests skip cleanly when the docs checkout or ffmpeg
-// is absent, so crate-only CI is unaffected.
+// staging time).
 
 /// Locate a staged conformance bitstream under
 /// `../../docs/video/h264/conformance/` (tests run with CWD at the
@@ -1608,20 +1607,26 @@ fn staged_conformance_path(name: &str) -> PathBuf {
 /// Run one staged conformance stream: black-box reference decode via
 /// ffmpeg, our decode, frame-count hard assert. Returns the report so
 /// per-stream tests can additionally gate pixel exactness.
-fn run_staged_conformance(name: &str, file: &str) -> Option<StreamReport> {
-    if !ffmpeg_available() {
-        eprintln!("[{name}] skip: ffmpeg not on PATH");
-        return None;
-    }
+fn run_staged_conformance(name: &str, file: &str) -> StreamReport {
     let path = staged_conformance_path(file);
-    let report = run_conformance(name, &path)?;
+    let reference = ffmpeg_raw_yuv(&path)
+        .unwrap_or_else(|| panic!("ffmpeg failed to decode {}", path.display()));
+    let report =
+        run_conformance_with_reference(name, &path, &reference).expect("staged comparison");
+    let (width, height) = report.geometry.expect("missing decoded frame dimensions");
+    assert!(report.ffmpeg_frames > 0, "empty reference");
+    assert_eq!(
+        reference.len(),
+        report.ffmpeg_frames * width as usize * height as usize * 3 / 2,
+        "incomplete reference frame"
+    );
     print_report(&report);
     assert_eq!(
         report.ours_frames, report.ffmpeg_frames,
         "frame-count mismatch: ours={} reference={}",
         report.ours_frames, report.ffmpeg_frames
     );
-    Some(report)
+    report
 }
 
 /// Assert every compared frame matched byte-for-byte.
@@ -1643,12 +1648,9 @@ fn assert_staged_bit_exact(report: &StreamReport) {
 /// (FRM, FLD) cross rows within its first nine pictures. All 30 frames
 /// gate BYTE-EXACT (round 440).
 #[test]
+#[ignore = "requires the separate docs/video/h264/conformance checkout"]
 fn conformance_staged_camp_mot_picaff0() {
-    let Some(report) =
-        run_staged_conformance("staged_camp_mot_picaff0", "camp_mot_picaff0_full.26l")
-    else {
-        return;
-    };
+    let report = run_staged_conformance("staged_camp_mot_picaff0", "camp_mot_picaff0_full.26l");
     assert_staged_bit_exact(&report);
 }
 
@@ -1662,10 +1664,9 @@ fn conformance_staged_camp_mot_picaff0() {
 /// WRONG field macroblock's motion data in mixed field/frame AFRM
 /// pictures).
 #[test]
+#[ignore = "requires the separate docs/video/h264/conformance checkout"]
 fn conformance_staged_capama3_sand_f() {
-    let Some(report) = run_staged_conformance("staged_CAPAMA3_Sand_F", "CAPAMA3_Sand_F.264") else {
-        return;
-    };
+    let report = run_staged_conformance("staged_CAPAMA3_Sand_F", "CAPAMA3_Sand_F.264");
     assert_staged_bit_exact(&report);
 }
 
@@ -1673,11 +1674,9 @@ fn conformance_staged_capama3_sand_f() {
 /// direct; highest cross-row density of the four staged streams. All
 /// 90 frames gate BYTE-EXACT (round 440).
 #[test]
+#[ignore = "requires the separate docs/video/h264/conformance checkout"]
 fn conformance_staged_capa1_toshiba_b() {
-    let Some(report) = run_staged_conformance("staged_CAPA1_TOSHIBA_B", "CAPA1_TOSHIBA_B.264")
-    else {
-        return;
-    };
+    let report = run_staged_conformance("staged_CAPA1_TOSHIBA_B", "CAPA1_TOSHIBA_B.264");
     assert_staged_bit_exact(&report);
 }
 
@@ -1685,11 +1684,9 @@ fn conformance_staged_capa1_toshiba_b() {
 /// structure); separates an entropy-decode defect from a direct-mode
 /// defect. All 90 frames gate BYTE-EXACT (round 440).
 #[test]
+#[ignore = "requires the separate docs/video/h264/conformance checkout"]
 fn conformance_staged_cvpa1_toshiba_b() {
-    let Some(report) = run_staged_conformance("staged_CVPA1_TOSHIBA_B", "CVPA1_TOSHIBA_B.264")
-    else {
-        return;
-    };
+    let report = run_staged_conformance("staged_CVPA1_TOSHIBA_B", "CVPA1_TOSHIBA_B.264");
     assert_staged_bit_exact(&report);
 }
 
