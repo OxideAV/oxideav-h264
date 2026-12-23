@@ -35,9 +35,9 @@
 #![allow(clippy::too_many_arguments)]
 
 use crate::deblock::{
-    BsInputs, EDGE_LINES, EdgeFilter, EdgeLines, EdgeSamples, FilterParams, Plane,
-    alpha_from_index, beta_from_index, derive_boundary_strength, edge_alpha_beta, filter_edge,
-    filter_lines_chroma, filter_lines_luma, tc0_from, tc0_lanes,
+    BsInputs, EDGE_LINES, EdgeFilter, EdgeLane, EdgeLines, EdgeSamples, FilterParams,
+    NARROW_LANE_DEPTH, Plane, alpha_from_index, beta_from_index, derive_boundary_strength,
+    edge_alpha_beta, filter_edge, filter_lines_chroma, filter_lines_luma, tc0_from, tc0_lanes,
 };
 use crate::inter_pred::{BiPredMode, WeightedEntry, weighted_pred_explicit};
 use crate::intra_pred::{
@@ -11809,9 +11809,11 @@ fn deblock_luma_mb_frame(
     };
     let x0 = mb_x as usize * 16;
     let y0 = (mb_y * 16 - y_base) as usize;
+    let narrow = bit_depth <= NARROW_LANE_DEPTH;
     match &mut pic.luma {
-        Samples::U8(v) => edges.filter_luma(v, stride, x0, y0),
-        Samples::U16(v) => edges.filter_luma(v, stride, x0, y0),
+        Samples::U8(v) => edges.filter_luma::<_, i16>(v, stride, x0, y0),
+        Samples::U16(v) if narrow => edges.filter_luma::<_, i16>(v, stride, x0, y0),
+        Samples::U16(v) => edges.filter_luma::<_, i32>(v, stride, x0, y0),
     }
 }
 
@@ -11842,16 +11844,21 @@ impl FrameMbEdges<'_> {
     }
 
     /// Luma: the macroblock's samples start at `buf[y0 * stride + x0]`.
-    fn filter_luma<S: Sample>(&self, buf: &mut [S], stride: usize, x0: usize, y0: usize) {
+    fn filter_luma<S: Sample, T: EdgeLane>(
+        &self,
+        buf: &mut [S],
+        stride: usize,
+        x0: usize,
+        y0: usize,
+    ) {
         for horizontal in [false, true] {
             for edge in 0..4i32 {
-                let mut bs = [0i32; EDGE_LINES];
-                for (k, b) in bs.iter_mut().enumerate() {
-                    *b = self.bs(horizontal, edge, k as i32 / 4);
-                }
-                if bs.iter().all(|&b| b == 0) {
+                let segments: [i32; 4] =
+                    std::array::from_fn(|seg| self.bs(horizontal, edge, seg as i32));
+                if segments == [0; 4] {
                     continue;
                 }
+                let bs: [T; EDGE_LINES] = std::array::from_fn(|k| T::of(segments[k / 4]));
                 let p_qp = match (edge, horizontal) {
                     (0, false) => self.left_qp,
                     (0, true) => self.top_qp,
@@ -11864,13 +11871,13 @@ impl FrameMbEdges<'_> {
                 else {
                     continue;
                 };
-                let tc0: [i32; EDGE_LINES] = tc0_lanes(&bs, index_a, self.bit_depth);
+                let tc0 = tc0_lanes(&bs, index_a, self.bit_depth);
                 let (q0, across, along) = if horizontal {
                     ((y0 + 4 * edge as usize) * stride + x0, stride, 1)
                 } else {
                     (y0 * stride + x0 + 4 * edge as usize, 1, stride)
                 };
-                let mut lines = EdgeLines::<EDGE_LINES>::new();
+                let mut lines = EdgeLines::<T>::new();
                 lines.load(buf, q0, across, along, EDGE_LINES, 4);
                 filter_lines_luma(&mut lines, &bs, &tc0, alpha, beta, self.max);
                 lines.store(buf, q0, across, along, EDGE_LINES, 3);
@@ -12483,20 +12490,37 @@ fn chroma_edge_lines<const N: usize>(
     across: usize,
     along: usize,
 ) {
-    let tc0 = tc0_lanes(bs, index_a, bit_depth);
-    let mut e = EdgeLines::<N>::new();
+    let limits = (alpha, beta, max);
+    let steps = (q0, across, along);
     match buf {
         Samples::U8(v) => {
-            e.load(v, q0, across, along, N, 2);
-            filter_lines_chroma(&mut e, bs, &tc0, alpha, beta, max);
-            e.store(v, q0, across, along, N, 1);
+            chroma_edge_lanes::<_, i16, N>(v, bs, index_a, limits, bit_depth, steps);
+        }
+        Samples::U16(v) if bit_depth <= NARROW_LANE_DEPTH => {
+            chroma_edge_lanes::<_, i16, N>(v, bs, index_a, limits, bit_depth, steps);
         }
         Samples::U16(v) => {
-            e.load(v, q0, across, along, N, 2);
-            filter_lines_chroma(&mut e, bs, &tc0, alpha, beta, max);
-            e.store(v, q0, across, along, N, 1);
+            chroma_edge_lanes::<_, i32, N>(v, bs, index_a, limits, bit_depth, steps);
         }
     }
+}
+
+/// [`chroma_edge_lines`] in one sample and lane type.
+#[inline(always)]
+fn chroma_edge_lanes<S: Sample, T: EdgeLane, const N: usize>(
+    buf: &mut [S],
+    bs: &[i32; N],
+    index_a: i32,
+    (alpha, beta, max): (i32, i32, i32),
+    bit_depth: u32,
+    (q0, across, along): (usize, usize, usize),
+) {
+    let bs = bs.map(T::of);
+    let tc0 = tc0_lanes(&bs, index_a, bit_depth);
+    let mut e = EdgeLines::<T, N>::new();
+    e.load(buf, q0, across, along, N, 2);
+    filter_lines_chroma(&mut e, &bs, &tc0, alpha, beta, max);
+    e.store(buf, q0, across, along, N, 1);
 }
 
 /// §8.7.2.1 — bS of a luma edge segment between the 4x4 blocks

@@ -671,16 +671,50 @@ pub(crate) const EDGE_LINES: usize = 16;
 /// §8.7.2.4, so the filters below run on all lanes at once with
 /// per-lane selects — the shape the compiler vectorises.
 #[derive(Clone, Copy)]
-pub(crate) struct EdgeLines<const N: usize = EDGE_LINES> {
-    pub(crate) p: [[i32; N]; 4],
-    pub(crate) q: [[i32; N]; 4],
+pub(crate) struct EdgeLines<T, const N: usize = EDGE_LINES> {
+    pub(crate) p: [[T; N]; 4],
+    pub(crate) q: [[T; N]; 4],
 }
 
-impl<const N: usize> EdgeLines<N> {
-    pub(crate) const fn new() -> Self {
+/// The lane type of the edge filters: `i32` at any bit depth, `i16`
+/// (twice the lines per vector operation) up to [`NARROW_LANE_DEPTH`].
+pub(crate) trait EdgeLane: Copy + Default {
+    fn of(v: i32) -> Self;
+    fn get(self) -> i32;
+    /// See [`filter_lines_luma`].
+    fn filter_luma<const N: usize>(
+        e: &mut EdgeLines<Self, N>,
+        bs: &[Self; N],
+        tc0: &[Self; N],
+        limits: EdgeLimits<Self>,
+    );
+    /// See [`filter_lines_chroma`].
+    fn filter_chroma<const N: usize>(
+        e: &mut EdgeLines<Self, N>,
+        bs: &[Self; N],
+        tc0: &[Self; N],
+        limits: EdgeLimits<Self>,
+    );
+}
+
+/// `alpha`, `beta` and the largest sample value, in lane type.
+#[derive(Clone, Copy)]
+pub(crate) struct EdgeLimits<T> {
+    alpha: T,
+    beta: T,
+    max: T,
+}
+
+/// Largest bit depth whose filter arithmetic fits `i16`: the widest sum,
+/// eq. 8-479's `2 * p3 + 3 * p2 + p1 + p0 + q0 + 4`, reaches `8 * 4095
+/// + 4 = 32764`.
+pub(crate) const NARROW_LANE_DEPTH: u32 = 12;
+
+impl<T: EdgeLane, const N: usize> EdgeLines<T, N> {
+    pub(crate) fn new() -> Self {
         Self {
-            p: [[0; N]; 4],
-            q: [[0; N]; 4],
+            p: [[T::default(); N]; 4],
+            q: [[T::default(); N]; 4],
         }
     }
 
@@ -703,16 +737,16 @@ impl<const N: usize> EdgeLines<N> {
                 let pr = &buf[q0 - (i + 1) * across..][..n];
                 let qr = &buf[q0 + i * across..][..n];
                 for k in 0..n {
-                    self.p[i][k] = pr[k].get();
-                    self.q[i][k] = qr[k].get();
+                    self.p[i][k] = T::of(pr[k].get());
+                    self.q[i][k] = T::of(qr[k].get());
                 }
             }
         } else {
             for k in 0..n {
                 let line = &buf[q0 + k * along - depth * across..][..2 * depth * across];
                 for i in 0..depth {
-                    self.p[i][k] = line[(depth - 1 - i) * across].get();
-                    self.q[i][k] = line[(depth + i) * across].get();
+                    self.p[i][k] = T::of(line[(depth - 1 - i) * across].get());
+                    self.q[i][k] = T::of(line[(depth + i) * across].get());
                 }
             }
         }
@@ -735,19 +769,19 @@ impl<const N: usize> EdgeLines<N> {
             for i in 0..depth {
                 let pr = &mut buf[q0 - (i + 1) * across..][..n];
                 for k in 0..n {
-                    pr[k] = S::put(self.p[i][k]);
+                    pr[k] = S::put(self.p[i][k].get());
                 }
                 let qr = &mut buf[q0 + i * across..][..n];
                 for k in 0..n {
-                    qr[k] = S::put(self.q[i][k]);
+                    qr[k] = S::put(self.q[i][k].get());
                 }
             }
         } else {
             for k in 0..n {
                 let line = &mut buf[q0 + k * along - depth * across..][..2 * depth * across];
                 for i in 0..depth {
-                    line[(depth - 1 - i) * across] = S::put(self.p[i][k]);
-                    line[(depth + i) * across] = S::put(self.q[i][k]);
+                    line[(depth - 1 - i) * across] = S::put(self.p[i][k].get());
+                    line[(depth + i) * across] = S::put(self.q[i][k].get());
                 }
             }
         }
@@ -776,147 +810,199 @@ pub(crate) fn edge_alpha_beta(
 
 /// tC0 of every lane (eqs. 8-461 / 8-462) from its bS.
 #[inline]
-pub(crate) fn tc0_lanes<const N: usize>(bs: &[i32; N], index_a: i32, bit_depth: u32) -> [i32; N] {
+pub(crate) fn tc0_lanes<T: EdgeLane, const N: usize>(
+    bs: &[T; N],
+    index_a: i32,
+    bit_depth: u32,
+) -> [T; N] {
     let by_bs = [
         0,
         tc0_from(1, index_a, bit_depth),
         tc0_from(2, index_a, bit_depth),
         tc0_from(3, index_a, bit_depth),
         0,
-    ];
-    std::array::from_fn(|k| by_bs[(bs[k] as usize).min(4)])
+    ]
+    .map(T::of);
+    std::array::from_fn(|k| by_bs[(bs[k].get() as usize).min(4)])
 }
 
 /// §8.7.2.2 .. §8.7.2.4 with `chromaStyleFilteringFlag` = 0 on every
 /// lane: `bs[k]` is line k's bS (0 leaves it unchanged) and `tc0[k]`
 /// its tC0 (eqs. 8-461 / 8-462). Updates p0..p2 / q0..q2.
 #[inline]
-pub(crate) fn filter_lines_luma<const N: usize>(
-    e: &mut EdgeLines<N>,
-    bs: &[i32; N],
-    tc0: &[i32; N],
+pub(crate) fn filter_lines_luma<T: EdgeLane, const N: usize>(
+    e: &mut EdgeLines<T, N>,
+    bs: &[T; N],
+    tc0: &[T; N],
     alpha: i32,
     beta: i32,
     max: i32,
 ) {
-    let strong_near = (alpha >> 2) + 2;
-    for k in 0..N {
-        let (p0, p1, p2, p3) = (e.p[0][k], e.p[1][k], e.p[2][k], e.p[3][k]);
-        let (q0, q1, q2, q3) = (e.q[0][k], e.q[1][k], e.q[2][k], e.q[3][k]);
-        let b = bs[k];
-        // eq. 8-460.
-        let on = (b != 0)
-            & ((p0 - q0).abs() < alpha)
-            & ((p1 - p0).abs() < beta)
-            & ((q1 - q0).abs() < beta);
-        // eqs. 8-463 / 8-464.
-        let ap = (p2 - p0).abs() < beta;
-        let aq = (q2 - q0).abs() < beta;
-        // §8.7.2.3 (bS < 4): eqs. 8-465, 8-467..8-473.
-        let t0 = tc0[k];
-        let tc = t0 + ap as i32 + aq as i32;
-        let delta = ((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3).max(-tc).min(tc);
-        let avg = (p0 + q0 + 1) >> 1;
-        let n_p0 = (p0 + delta).max(0).min(max);
-        let n_q0 = (q0 - delta).max(0).min(max);
-        let n_p1 = if ap {
-            p1 + ((p2 + avg - (p1 << 1)) >> 1).max(-t0).min(t0)
-        } else {
-            p1
-        };
-        let n_q1 = if aq {
-            q1 + ((q2 + avg - (q1 << 1)) >> 1).max(-t0).min(t0)
-        } else {
-            q1
-        };
-        // §8.7.2.4 (bS = 4): eqs. 8-476..8-489.
-        let near = (p0 - q0).abs() < strong_near;
-        let sp = ap & near;
-        let sq = aq & near;
-        let s_p0 = if sp {
-            (p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3
-        } else {
-            (2 * p1 + p0 + q1 + 2) >> 2
-        };
-        let s_p1 = if sp { (p2 + p1 + p0 + q0 + 2) >> 2 } else { p1 };
-        let s_p2 = if sp {
-            (2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3
-        } else {
-            p2
-        };
-        let s_q0 = if sq {
-            (p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3
-        } else {
-            (2 * q1 + q0 + p1 + 2) >> 2
-        };
-        let s_q1 = if sq { (p0 + q0 + q1 + q2 + 2) >> 2 } else { q1 };
-        let s_q2 = if sq {
-            (2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3
-        } else {
-            q2
-        };
-        let strong = b >= 4;
-        let pick = |orig: i32, normal: i32, strong_v: i32| {
-            if !on {
-                orig
-            } else if strong {
-                strong_v
-            } else {
-                normal
-            }
-        };
-        e.p[0][k] = pick(p0, n_p0, s_p0);
-        e.p[1][k] = pick(p1, n_p1, s_p1);
-        e.p[2][k] = pick(p2, p2, s_p2);
-        e.q[0][k] = pick(q0, n_q0, s_q0);
-        e.q[1][k] = pick(q1, n_q1, s_q1);
-        e.q[2][k] = pick(q2, q2, s_q2);
-    }
+    let limits = EdgeLimits {
+        alpha: T::of(alpha),
+        beta: T::of(beta),
+        max: T::of(max),
+    };
+    T::filter_luma(e, bs, tc0, limits);
 }
 
 /// [`filter_lines_luma`] with `chromaStyleFilteringFlag` = 1 (eq.
 /// 8-450): only p0 / q0 change (eqs. 8-466..8-469, 8-480, 8-487); reads
 /// p1..q1.
 #[inline]
-pub(crate) fn filter_lines_chroma<const N: usize>(
-    e: &mut EdgeLines<N>,
-    bs: &[i32; N],
-    tc0: &[i32; N],
+pub(crate) fn filter_lines_chroma<T: EdgeLane, const N: usize>(
+    e: &mut EdgeLines<T, N>,
+    bs: &[T; N],
+    tc0: &[T; N],
     alpha: i32,
     beta: i32,
     max: i32,
 ) {
-    for k in 0..N {
-        let (p0, p1) = (e.p[0][k], e.p[1][k]);
-        let (q0, q1) = (e.q[0][k], e.q[1][k]);
-        let b = bs[k];
-        let on = (b != 0)
-            & ((p0 - q0).abs() < alpha)
-            & ((p1 - p0).abs() < beta)
-            & ((q1 - q0).abs() < beta);
-        let tc = tc0[k] + 1;
-        let delta = ((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3).max(-tc).min(tc);
-        let n_p0 = (p0 + delta).max(0).min(max);
-        let n_q0 = (q0 - delta).max(0).min(max);
-        let s_p0 = (2 * p1 + p0 + q1 + 2) >> 2;
-        let s_q0 = (2 * q1 + q0 + p1 + 2) >> 2;
-        let strong = b >= 4;
-        e.p[0][k] = if !on {
-            p0
-        } else if strong {
-            s_p0
-        } else {
-            n_p0
-        };
-        e.q[0][k] = if !on {
-            q0
-        } else if strong {
-            s_q0
-        } else {
-            n_q0
-        };
-    }
+    let limits = EdgeLimits {
+        alpha: T::of(alpha),
+        beta: T::of(beta),
+        max: T::of(max),
+    };
+    T::filter_chroma(e, bs, tc0, limits);
 }
+
+macro_rules! edge_lane {
+    ($t:ty) => {
+        impl EdgeLane for $t {
+            #[inline(always)]
+            fn of(v: i32) -> Self {
+                v as $t
+            }
+            #[inline(always)]
+            fn get(self) -> i32 {
+                i32::from(self)
+            }
+
+            #[inline(always)]
+            fn filter_luma<const N: usize>(
+                e: &mut EdgeLines<$t, N>,
+                bs: &[$t; N],
+                tc0: &[$t; N],
+                EdgeLimits { alpha, beta, max }: EdgeLimits<$t>,
+            ) {
+                let strong_near = (alpha >> 2) + 2;
+                for k in 0..N {
+                    let (p0, p1, p2, p3) = (e.p[0][k], e.p[1][k], e.p[2][k], e.p[3][k]);
+                    let (q0, q1, q2, q3) = (e.q[0][k], e.q[1][k], e.q[2][k], e.q[3][k]);
+                    let b = bs[k];
+                    // eq. 8-460.
+                    let on = (b != 0)
+                        & ((p0 - q0).abs() < alpha)
+                        & ((p1 - p0).abs() < beta)
+                        & ((q1 - q0).abs() < beta);
+                    // eqs. 8-463 / 8-464.
+                    let ap = (p2 - p0).abs() < beta;
+                    let aq = (q2 - q0).abs() < beta;
+                    // §8.7.2.3 (bS < 4): eqs. 8-465, 8-467..8-473.
+                    let t0 = tc0[k];
+                    let tc = t0 + ap as $t + aq as $t;
+                    let delta = ((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3).max(-tc).min(tc);
+                    let avg = (p0 + q0 + 1) >> 1;
+                    let n_p0 = (p0 + delta).max(0).min(max);
+                    let n_q0 = (q0 - delta).max(0).min(max);
+                    let n_p1 = if ap {
+                        p1 + ((p2 + avg - (p1 << 1)) >> 1).max(-t0).min(t0)
+                    } else {
+                        p1
+                    };
+                    let n_q1 = if aq {
+                        q1 + ((q2 + avg - (q1 << 1)) >> 1).max(-t0).min(t0)
+                    } else {
+                        q1
+                    };
+                    // §8.7.2.4 (bS = 4): eqs. 8-476..8-489.
+                    let near = (p0 - q0).abs() < strong_near;
+                    let sp = ap & near;
+                    let sq = aq & near;
+                    let s_p0 = if sp {
+                        (p2 + 2 * p1 + 2 * p0 + 2 * q0 + q1 + 4) >> 3
+                    } else {
+                        (2 * p1 + p0 + q1 + 2) >> 2
+                    };
+                    let s_p1 = if sp { (p2 + p1 + p0 + q0 + 2) >> 2 } else { p1 };
+                    let s_p2 = if sp {
+                        (2 * p3 + 3 * p2 + p1 + p0 + q0 + 4) >> 3
+                    } else {
+                        p2
+                    };
+                    let s_q0 = if sq {
+                        (p1 + 2 * p0 + 2 * q0 + 2 * q1 + q2 + 4) >> 3
+                    } else {
+                        (2 * q1 + q0 + p1 + 2) >> 2
+                    };
+                    let s_q1 = if sq { (p0 + q0 + q1 + q2 + 2) >> 2 } else { q1 };
+                    let s_q2 = if sq {
+                        (2 * q3 + 3 * q2 + q1 + q0 + p0 + 4) >> 3
+                    } else {
+                        q2
+                    };
+                    let strong = b >= 4;
+                    let pick = |orig: $t, normal: $t, strong_v: $t| {
+                        if !on {
+                            orig
+                        } else if strong {
+                            strong_v
+                        } else {
+                            normal
+                        }
+                    };
+                    e.p[0][k] = pick(p0, n_p0, s_p0);
+                    e.p[1][k] = pick(p1, n_p1, s_p1);
+                    e.p[2][k] = pick(p2, p2, s_p2);
+                    e.q[0][k] = pick(q0, n_q0, s_q0);
+                    e.q[1][k] = pick(q1, n_q1, s_q1);
+                    e.q[2][k] = pick(q2, q2, s_q2);
+                }
+            }
+
+            #[inline(always)]
+            fn filter_chroma<const N: usize>(
+                e: &mut EdgeLines<$t, N>,
+                bs: &[$t; N],
+                tc0: &[$t; N],
+                EdgeLimits { alpha, beta, max }: EdgeLimits<$t>,
+            ) {
+                for k in 0..N {
+                    let (p0, p1) = (e.p[0][k], e.p[1][k]);
+                    let (q0, q1) = (e.q[0][k], e.q[1][k]);
+                    let b = bs[k];
+                    let on = (b != 0)
+                        & ((p0 - q0).abs() < alpha)
+                        & ((p1 - p0).abs() < beta)
+                        & ((q1 - q0).abs() < beta);
+                    let tc = tc0[k] + 1;
+                    let delta = ((((q0 - p0) << 2) + (p1 - q1) + 4) >> 3).max(-tc).min(tc);
+                    let n_p0 = (p0 + delta).max(0).min(max);
+                    let n_q0 = (q0 - delta).max(0).min(max);
+                    let s_p0 = (2 * p1 + p0 + q1 + 2) >> 2;
+                    let s_q0 = (2 * q1 + q0 + p1 + 2) >> 2;
+                    let strong = b >= 4;
+                    e.p[0][k] = if !on {
+                        p0
+                    } else if strong {
+                        s_p0
+                    } else {
+                        n_p0
+                    };
+                    e.q[0][k] = if !on {
+                        q0
+                    } else if strong {
+                        s_q0
+                    } else {
+                        n_q0
+                    };
+                }
+            }
+        }
+    };
+}
+edge_lane!(i16);
+edge_lane!(i32);
 
 // --------------------------------------------------------------------
 // Tests
@@ -1016,19 +1102,25 @@ mod tests {
     #[test]
     #[allow(clippy::needless_range_loop)] // lanes x sample depth
     fn lane_filters_match_per_line_filter() {
+        check_lanes::<i32>(&[8, 10, 14]);
+        check_lanes::<i16>(&[8, 10, NARROW_LANE_DEPTH]);
+    }
+
+    #[allow(clippy::needless_range_loop)] // lanes x sample depth
+    fn check_lanes<T: EdgeLane>(depths: &[u32]) {
         let mut seed = 0x9e37_79b9u32;
         let mut rnd = |m: i32| {
             seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
             ((seed >> 8) % (m as u32 + 1)) as i32
         };
-        for bit_depth in [8u32, 10, 14] {
+        for &bit_depth in depths {
             let max = (1i32 << bit_depth) - 1;
             for qp_avg in [10, 20, 28, 36, 44, 51] {
                 for chroma in [false, true] {
                     for _ in 0..40 {
-                        let mut e = EdgeLines::<EDGE_LINES>::new();
-                        let mut bs = [0i32; EDGE_LINES];
-                        let mut tc0 = [0i32; EDGE_LINES];
+                        let mut e = EdgeLines::<T>::new();
+                        let mut bs = [T::default(); EDGE_LINES];
+                        let mut tc0 = [T::default(); EDGE_LINES];
                         let mut lines = [[0i32; 8]; EDGE_LINES];
                         let base = rnd(max);
                         let spread = rnd(24) << (bit_depth - 8);
@@ -1037,14 +1129,15 @@ mod tests {
                             continue;
                         };
                         for k in 0..EDGE_LINES {
-                            bs[k] = rnd(4);
-                            tc0[k] = tc0_from(bs[k] as u8, index_a, bit_depth);
+                            let b = rnd(4);
+                            bs[k] = T::of(b);
+                            tc0[k] = T::of(tc0_from(b as u8, index_a, bit_depth));
                             for i in 0..8 {
                                 lines[k][i] = (base + rnd(2 * spread) - spread).clamp(0, max);
                             }
                             for i in 0..4 {
-                                e.p[i][k] = lines[k][3 - i];
-                                e.q[i][k] = lines[k][4 + i];
+                                e.p[i][k] = T::of(lines[k][3 - i]);
+                                e.q[i][k] = T::of(lines[k][4 + i]);
                             }
                         }
                         if chroma {
@@ -1054,7 +1147,7 @@ mod tests {
                         }
                         for k in 0..EDGE_LINES {
                             let params = FilterParams {
-                                bs: bs[k] as u8,
+                                bs: bs[k].get() as u8,
                                 qp_avg,
                                 filter_offset_a: 0,
                                 filter_offset_b: 0,
@@ -1063,12 +1156,17 @@ mod tests {
                             let plane = if chroma { Plane::Chroma } else { Plane::Luma };
                             let want = run_filter(plane, lines[k], params);
                             let got: [i32; 8] = std::array::from_fn(|i| {
-                                if i < 4 { e.p[3 - i][k] } else { e.q[i - 4][k] }
+                                if i < 4 {
+                                    e.p[3 - i][k].get()
+                                } else {
+                                    e.q[i - 4][k].get()
+                                }
                             });
                             assert_eq!(
-                                got, want,
+                                got,
+                                want,
                                 "lane {k} bs {} qp {qp_avg} bd {bit_depth} chroma {chroma}",
-                                bs[k]
+                                bs[k].get()
                             );
                         }
                     }

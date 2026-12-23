@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   select, 32-bit refills read in one load. Output unchanged.
 - Inter prediction filters 8-bit luma in 16-bit lanes, and chroma up to 10
   bits. Output unchanged.
+- Deblocking filters macroblock edges in 16-bit lanes up to 12 bits. Output
+  unchanged.
 
 ## [0.2.1](https://github.com/OxideAV/oxideav-h264/compare/v0.2.0...v0.2.1) - 2026-12-13
 
