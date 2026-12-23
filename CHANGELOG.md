@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unchanged.
 - Intra blocks are stored by row, and chroma reconstruction no longer
   allocates per macroblock. Output unchanged.
+- MBAFF frames predict and reconstruct their inter macroblocks on the
+  worker pool, by row of macroblock pairs. Output unchanged.
 
 ## [0.2.1](https://github.com/OxideAV/oxideav-h264/compare/v0.2.0...v0.2.1) - 2026-12-13
 

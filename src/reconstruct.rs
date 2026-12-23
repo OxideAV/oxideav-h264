@@ -943,9 +943,15 @@ pub fn reconstruct_slice_no_deblock<R: RefPicProvider>(
 pub(crate) struct InterMbJob {
     /// Index into `SliceData::macroblocks`.
     idx: usize,
-    /// MB column / row in the picture.
+    /// MB column / row in the picture (in an MBAFF frame, the row of the
+    /// macroblock's place in its pair: even = top, odd = bottom).
     mb_x: u32,
     mb_y: u32,
+    /// §6.4.1 — picture position of the macroblock's first luma sample.
+    origin: (i32, i32),
+    /// §8.4.2.1 — for a field macroblock of an MBAFF frame, the parity
+    /// of its field (0 = top); its rows then lie two apart.
+    field_parity: Option<u8>,
     /// §7.4.5 QP_Y of the macroblock.
     qp_y: i32,
     /// The partitions with their derived (mvL0, mvL1).
@@ -965,10 +971,12 @@ fn derive_mb_inter_motion<R: RefPicProvider>(
     pic: &Picture,
     grid: &mut MbGrid,
     current_slice_id: i32,
+    // Of a field macroblock of an MBAFF frame (see [`InterMbJob`]).
+    field_parity: Option<u8>,
 ) -> Result<Vec<(InterPartition, Mv, Mv)>, ReconstructError> {
     if let Some(info) = grid.get_mut(mb_addr) {
         info.slice_id = current_slice_id;
-        info.mb_field_decoding_flag = false;
+        info.mb_field_decoding_flag = field_parity.is_some();
     }
     let partitions = derive_inter_partitions(
         mb,
@@ -990,7 +998,7 @@ fn derive_mb_inter_motion<R: RefPicProvider>(
             grid,
             false,
             current_slice_id,
-            None,
+            field_parity,
         );
         out.push((part, mv_l0, mv_l1));
     }
@@ -1012,14 +1020,16 @@ fn synth_mb_inter<R: RefPicProvider>(
     pps: &Pps,
     ref_pics: &R,
     curr_poc: i32,
+    // Top / bottom field order counts of the current frame, read for
+    // field macroblocks only.
+    field_pocs: (i32, i32),
     // Where the macroblock is written: `out` with the macroblock's
     // top-left luma sample at `origin` (a one-macroblock scratch picture
     // at (0, 0), or the picture itself at the macroblock's position).
     out: &mut Picture,
     origin: (i32, i32),
 ) -> Result<(), ReconstructError> {
-    let mb_px = job.mb_x as i32 * 16;
-    let mb_py = job.mb_y as i32 * 16;
+    let (mb_px, mb_py) = job.origin;
     let mut pred_luma = [0i32; 256];
     let (mbw_c, mbh_c) = chroma_mb_dims(chroma_array_type);
     let mut pred_cb_store = [0i32; 256];
@@ -1047,14 +1057,12 @@ fn synth_mb_inter<R: RefPicProvider>(
             pps,
             ref_pics,
             curr_poc,
-            // Only frame macroblocks take this path (MBAFF frames stay
-            // serial), so the field order counts are never consulted.
-            (curr_poc, curr_poc),
+            field_pocs,
             &mut pred_luma,
             pred_cb,
             pred_cr,
             false,
-            None,
+            job.field_parity,
         )?;
     }
     let writer = MbWriter {
@@ -1083,28 +1091,29 @@ fn synth_mb_inter<R: RefPicProvider>(
         pred_cb,
         pred_cr,
         out,
-        false,
+        job.field_parity.is_some(),
         false,
     )
 }
 
-/// One macroblock row of the picture's sample planes, owned by one
-/// worker of the inter sample stage.
+/// One macroblock row of the picture's sample planes (one row of
+/// macroblock pairs in an MBAFF frame), owned by one worker of the inter
+/// sample stage.
 struct MbRowBand<'a> {
-    mb_y: u32,
+    row: u32,
     luma: SamplesMut<'a>,
     cb: SamplesMut<'a>,
     cr: SamplesMut<'a>,
 }
 
 /// Whether [`reconstruct_slice_no_deblock_threaded`] can split this
-/// slice into the motion / sample / intra passes. Excluded: MBAFF
-/// frames (field MB pairs interleave rows across two MB rows), SP / SI
-/// slices (§8.6 transform-domain inter reconstruction), FMO slice
-/// groups, and the per-MB debug traces.
+/// slice into the motion / sample / intra passes. Excluded: 4:4:4
+/// MBAFF frames (no stream to check them against), SP / SI slices (§8.6
+/// transform-domain inter reconstruction), FMO slice groups, and the
+/// per-MB debug traces.
 fn parallel_inter_eligible(slice_header: &SliceHeader, sps: &Sps, pps: &Pps) -> bool {
     let mbaff = sps.mb_adaptive_frame_field_flag && !slice_header.field_pic_flag;
-    !mbaff
+    !(mbaff && sps.chroma_array_type() == 3)
         && !matches!(slice_header.slice_type, SliceType::SP | SliceType::SI)
         && pps.num_slice_groups_minus1 == 0
         && !recon_debug_enabled()
@@ -1120,7 +1129,9 @@ fn parallel_inter_eligible(slice_header: &SliceHeader, sps: &Sps, pps: &Pps) -> 
 /// 1. in decoding order, every macroblock's QP_Y and grid record, and
 ///    for inter macroblocks the §8.4.1 motion vectors and reference
 ///    indices — everything a later macroblock's derivations read;
-/// 2. concurrently, by macroblock row, the §8.4.2 prediction and §8.5
+/// 2. concurrently, by macroblock row (in an MBAFF frame by row of
+///    macroblock pairs, whose two macroblocks may interleave their
+///    sample rows), the §8.4.2 prediction and §8.5
 ///    residual of every inter macroblock — it reads only the reference
 ///    pictures and writes only its own samples;
 /// 3. in decoding order, the intra macroblocks, whose §8.3 prediction
@@ -1155,31 +1166,37 @@ pub fn reconstruct_slice_no_deblock_threaded<R: RefPicProvider + Sync>(
         );
     }
     let chroma_array_type = sps.chroma_array_type();
-    grid.mbaff_frame_flag = false;
+    let mbaff = sps.mb_adaptive_frame_field_flag && !slice_header.field_pic_flag;
+    grid.mbaff_frame_flag = mbaff;
     let bit_depth_y = 8 + sps.bit_depth_luma_minus8;
     let bit_depth_c = 8 + sps.bit_depth_chroma_minus8;
     let slice_qp_y = 26 + pps.pic_init_qp_minus26 + slice_header.slice_qp_delta;
     let mut prev_qp_y = slice_qp_y;
     let current_slice_id = slice_header.first_mb_in_slice as i32;
-    let field_scan = slice_header.field_pic_flag;
+    // §7.3.4 — macroblock rows the samples of one macroblock spread
+    // over; MBAFF slices also count `first_mb_in_slice` in pairs.
+    let unit = 1 + u32::from(mbaff);
 
     // -------- Pass A: motion + grid, decoding order ----------------
     let mut jobs: Vec<InterMbJob> = Vec::new();
-    let mut intra_mbs: Vec<(usize, u32, i32)> = Vec::new();
+    let mut intra_mbs: Vec<(usize, u32, i32, bool)> = Vec::new();
     let mut failed: Option<(usize, ReconstructError)> = None;
-    let addrs = slice_header.first_mb_in_slice..;
+    let addrs = slice_header.first_mb_in_slice * unit..;
     for (curr_addr, (idx, mb)) in addrs.zip(slice_data.macroblocks.iter().enumerate()) {
         if curr_addr as usize >= grid.info.len() {
             break;
         }
+        // §7.4.4 — a field macroblock of an MBAFF frame.
+        let field_mb = mbaff && slice_data.mb_field_decoding_flags.get(idx) == Some(&true);
         let mb_qp_y = if mb.mb_type.is_i_pcm() || mb.is_skip {
             prev_qp_y
         } else {
             next_qp_y(prev_qp_y, mb.mb_qp_delta, sps.bit_depth_luma_minus8)
         };
         if mb.mb_type.is_intra() {
-            intra_mbs.push((idx, curr_addr, mb_qp_y));
+            intra_mbs.push((idx, curr_addr, mb_qp_y, field_mb));
         } else {
+            let field_parity = field_mb.then_some((curr_addr % 2) as u8);
             match derive_mb_inter_motion(
                 mb,
                 curr_addr,
@@ -1189,13 +1206,17 @@ pub fn reconstruct_slice_no_deblock_threaded<R: RefPicProvider + Sync>(
                 pic,
                 grid,
                 current_slice_id,
+                field_parity,
             ) {
                 Ok(parts) => {
-                    let (mb_x, mb_y) = grid.mb_xy(curr_addr);
+                    let (mb_x, mb_row) = grid.mb_xy(curr_addr / unit);
+                    let mb_y = mb_row * unit + curr_addr % unit;
                     jobs.push(InterMbJob {
                         idx,
                         mb_x,
                         mb_y,
+                        origin: mb_sample_origin(grid, curr_addr, mbaff, field_mb),
+                        field_parity,
                         qp_y: mb_qp_y,
                         parts,
                     });
@@ -1223,7 +1244,7 @@ pub fn reconstruct_slice_no_deblock_threaded<R: RefPicProvider + Sync>(
                 info.intra_chroma_pred_mode = pred.intra_chroma_pred_mode;
             }
             info.slice_id = current_slice_id;
-            info.mb_field_decoding_flag = false;
+            info.mb_field_decoding_flag = field_mb;
         }
         prev_qp_y = mb_qp_y;
     }
@@ -1243,34 +1264,37 @@ pub fn reconstruct_slice_no_deblock_threaded<R: RefPicProvider + Sync>(
         mbh_c as usize
     };
     let curr_poc = pic.pic_order_cnt;
-    // Jobs are in raster order: the contiguous run of each MB row.
+    let field_pocs = (pic.top_field_order_cnt, pic.bottom_field_order_cnt);
+    // Jobs are in raster order (of pairs in an MBAFF frame): the
+    // contiguous run of each band of `unit` MB rows.
     let mut rows: Vec<(u32, std::ops::Range<usize>)> = Vec::new();
     for (i, j) in jobs.iter().enumerate() {
         match rows.last_mut() {
-            Some((y, r)) if *y == j.mb_y => r.end = i + 1,
-            _ => rows.push((j.mb_y, i..i + 1)),
+            Some((y, r)) if *y == j.mb_y / unit => r.end = i + 1,
+            _ => rows.push((j.mb_y / unit, i..i + 1)),
         }
     }
     let mut bands: Vec<Option<MbRowBand<'_>>> = Vec::new();
+    let (band_l, band_c) = (unit as usize * 16 * width, unit as usize * mbh_c * cw);
     {
         let mut luma_rest = pic.luma.as_mut();
         let mut cb_rest = pic.cb.as_mut();
         let mut cr_rest = pic.cr.as_mut();
         let mut consumed_rows = 0u32;
-        for (mb_y, _) in &rows {
-            let skip = (*mb_y - consumed_rows) as usize;
-            luma_rest = luma_rest.into_tail(skip * 16 * width);
-            cb_rest = cb_rest.into_tail(skip * mbh_c * cw);
-            cr_rest = cr_rest.into_tail(skip * mbh_c * cw);
-            let (l, lr) = luma_rest.split_at(16 * width);
-            let (b, br) = cb_rest.split_at(mbh_c * cw);
-            let (r, rr) = cr_rest.split_at(mbh_c * cw);
+        for (row, _) in &rows {
+            let skip = (*row - consumed_rows) as usize;
+            luma_rest = luma_rest.into_tail(skip * band_l);
+            cb_rest = cb_rest.into_tail(skip * band_c);
+            cr_rest = cr_rest.into_tail(skip * band_c);
+            let (l, lr) = luma_rest.split_at(band_l);
+            let (b, br) = cb_rest.split_at(band_c);
+            let (r, rr) = cr_rest.split_at(band_c);
             luma_rest = lr;
             cb_rest = br;
             cr_rest = rr;
-            consumed_rows = mb_y + 1;
+            consumed_rows = row + 1;
             bands.push(Some(MbRowBand {
-                mb_y: *mb_y,
+                row: *row,
                 luma: l,
                 cb: b,
                 cr: r,
@@ -1296,7 +1320,7 @@ pub fn reconstruct_slice_no_deblock_threaded<R: RefPicProvider + Sync>(
                     let mut band = bands.lock().unwrap_or_else(|e| e.into_inner())[k]
                         .take()
                         .expect("row band taken once");
-                    debug_assert_eq!(band.mb_y, rows[k].0);
+                    debug_assert_eq!(band.row, rows[k].0);
                     for job in &jobs[rows[k].1.clone()] {
                         if let Err(e) = synth_mb_inter(
                             &mbs[job.idx],
@@ -1309,6 +1333,7 @@ pub fn reconstruct_slice_no_deblock_threaded<R: RefPicProvider + Sync>(
                             pps,
                             ref_pics,
                             curr_poc,
+                            field_pocs,
                             &mut scratch,
                             (0, 0),
                         ) {
@@ -1318,15 +1343,28 @@ pub fn reconstruct_slice_no_deblock_threaded<R: RefPicProvider + Sync>(
                             }
                             break;
                         }
+                        // First row of the macroblock in the band (in
+                        // macroblock heights or, interleaved, in rows)
+                        // and the step between its rows.
+                        let below = (job.mb_y % unit) as usize;
+                        let interleaved = job.field_parity.is_some();
+                        let row_of = |y: usize, height: usize| {
+                            if interleaved {
+                                below + 2 * y
+                            } else {
+                                below * height + y
+                            }
+                        };
                         let x0 = job.mb_x as usize * 16;
                         for y in 0..16 {
+                            let d = row_of(y, 16) * width + x0;
                             band.luma
-                                .slice_mut(y * width + x0..y * width + x0 + 16)
+                                .slice_mut(d..d + 16)
                                 .copy_from(scratch.luma.slice(y * 16..y * 16 + 16));
                         }
                         let cx0 = job.mb_x as usize * mbw_c;
                         for y in 0..mbh_c {
-                            let d = y * cw + cx0;
+                            let d = row_of(y, mbh_c) * cw + cx0;
                             let s = y * mbw_c;
                             band.cb
                                 .slice_mut(d..d + mbw_c)
@@ -1348,7 +1386,7 @@ pub fn reconstruct_slice_no_deblock_threaded<R: RefPicProvider + Sync>(
     let stop = failed.as_ref().map_or(usize::MAX, |(i, _)| *i);
 
     // -------- Pass C: intra MBs, decoding order --------------------
-    for &(idx, addr, qp_y) in &intra_mbs {
+    for &(idx, addr, qp_y, field_mb) in &intra_mbs {
         if idx >= stop {
             break;
         }
@@ -1363,10 +1401,10 @@ pub fn reconstruct_slice_no_deblock_threaded<R: RefPicProvider + Sync>(
             pps,
             pic,
             grid,
-            false,
-            false,
+            mbaff,
+            field_mb,
             current_slice_id,
-            field_scan,
+            field_mb || slice_header.field_pic_flag,
             luma_scaling_plane(sps, slice_header),
             None,
             IntraPass::Samples,
@@ -13663,6 +13701,7 @@ pub(crate) fn ft_motion_pass<R: RefPicProvider>(
                 pic,
                 grid,
                 current_slice_id,
+                None,
             ) {
                 Ok(parts) => parts,
                 Err(e) => return (plan, Err(e)),
@@ -13675,6 +13714,8 @@ pub(crate) fn ft_motion_pass<R: RefPicProvider>(
                 idx,
                 mb_x,
                 mb_y,
+                origin: (mb_x as i32 * 16, mb_y as i32 * 16),
+                field_parity: None,
                 qp_y: mb_qp_y,
                 parts,
             });
@@ -14047,6 +14088,7 @@ pub(crate) fn ft_motion_stage(
                     pic,
                     grid,
                     current_slice_id,
+                    None,
                 ) {
                     Ok(parts) => {
                         let (mb_x, mb_y) = grid.mb_xy(paddr);
@@ -14054,6 +14096,8 @@ pub(crate) fn ft_motion_stage(
                             idx,
                             mb_x,
                             mb_y,
+                            origin: (mb_x as i32 * 16, mb_y as i32 * 16),
+                            field_parity: None,
                             qp_y,
                             parts,
                         });
@@ -14098,8 +14142,9 @@ pub(crate) fn ft_inter_mb<R: RefPicProvider>(
         pps,
         ref_pics,
         curr_poc,
+        (curr_poc, curr_poc),
         pic,
-        (job.mb_x as i32 * 16, job.mb_y as i32 * 16),
+        job.origin,
     )
 }
 
