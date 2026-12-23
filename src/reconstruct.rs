@@ -6912,7 +6912,6 @@ fn mc_chroma_partition(
         });
     }
 
-    let _ = bit_depth;
     if w == 0 || h == 0 || w > 16 || h > 16 {
         return Err(ReconstructError::IntraPredOutOfBounds);
     }
@@ -6930,7 +6929,16 @@ fn mc_chroma_partition(
             },
         };
         crate::mc::chroma(
-            &src, int_x, int_y, x_frac, y_frac, w as usize, h as usize, dst, dst_stride,
+            &src,
+            int_x,
+            int_y,
+            x_frac,
+            y_frac,
+            w as usize,
+            h as usize,
+            (1i32 << bit_depth) - 1,
+            dst,
+            dst_stride,
         );
     }
     Ok(())
