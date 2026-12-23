@@ -610,6 +610,36 @@ impl MbWriter {
         }
     }
 
+    /// Write the `W`-wide block of luma samples `samples` (row-major,
+    /// clipped) at `(bx, by)` of the macroblock — [`Self::set_luma`] for
+    /// each sample, by row.
+    fn write_luma_block<const W: usize>(
+        &self,
+        pic: &mut Picture,
+        bx: i32,
+        by: i32,
+        samples: &[i32],
+    ) {
+        let (rows, _) = samples.as_chunks::<W>();
+        let ys = self.luma_y_stride();
+        let (x0, y0) = (self.mb_px + bx, self.mb_py + by * ys);
+        let y_last = y0 + (rows.len() as i32 - 1) * ys;
+        let (w, h) = (pic.width_in_samples as i32, pic.height_in_samples as i32);
+        if x0 >= 0 && y0 >= 0 && x0 + W as i32 <= w && y_last < h {
+            let step = (ys * w) as usize;
+            let o = y0 as usize * w as usize + x0 as usize;
+            for (y, row) in rows.iter().enumerate() {
+                pic.luma.write_i32(o + y * step, row);
+            }
+        } else {
+            for (y, row) in rows.iter().enumerate() {
+                for (x, &v) in row.iter().enumerate() {
+                    self.set_luma(pic, bx + x as i32, by + y as i32, v);
+                }
+            }
+        }
+    }
+
     /// Write a Cb sample at `(x_in_mb, y_in_mb)` — coordinates relative
     /// to the chroma MB origin, in chroma samples.
     #[inline]
@@ -1986,12 +2016,8 @@ fn reconstruct_intra_16x16(
     // §8.5.2 step 4 (eq. 8-302) — add prediction + residual, clip,
     // write via MbWriter so §6.4.1 eq. (6-10) field-MB y-stride is
     // applied.
-    for y in 0..16usize {
-        for x in 0..16usize {
-            let v = clip_sample(pred[y * 16 + x] + rmb[y * 16 + x], bit_depth_y);
-            writer.set_luma(pic, x as i32, y as i32, v);
-        }
-    }
+    add_residual(&mut pred, &rmb, bit_depth_y);
+    writer.write_luma_mb(pic, &pred);
 
     // Chroma for the same MB.
     reconstruct_chroma_intra(
@@ -2803,13 +2829,8 @@ fn reconstruct_intra_nxn(
 
             // Add prediction + residual; write back via MbWriter so
             // §6.4.1 eq. (6-10) field-MB y-stride is applied.
-            for y in 0..8 {
-                for x in 0..8 {
-                    let idx = y * 8 + x;
-                    let v = clip_sample(pred_samples[idx] + residual[idx], bit_depth_y);
-                    writer.set_luma(pic, bx + x as i32, by + y as i32, v);
-                }
-            }
+            add_residual(&mut pred_samples, &residual, bit_depth_y);
+            writer.write_luma_block::<8>(pic, bx, by, &pred_samples);
 
             // Track intra_8x8_pred_modes in the grid BEFORE the next
             // 8x8 block is derived — its neighbour lookup reads this.
@@ -2943,12 +2964,11 @@ fn reconstruct_intra_nxn(
             // Combine + clip + write. For the §8.6.2 SI path the
             // prediction already entered through the transform domain
             // (eq. 8-432), so the sample write is Clip1Y(rij) alone.
-            let pred_for_write = if si_switch_qs.is_some() {
-                [0i32; 256]
-            } else {
-                pred_block_to_mb(&pred_samples, bx, by)
-            };
-            write_block_luma(writer, pic, &pred_for_write, bx, by, &residual, bit_depth_y);
+            if si_switch_qs.is_some() {
+                pred_samples = [0i32; 16];
+            }
+            add_residual(&mut pred_samples, &residual, bit_depth_y);
+            writer.write_luma_block::<4>(pic, bx, by, &pred_samples);
 
             // Track intra_4x4_pred_modes in the grid BEFORE the next
             // 4x4 block is derived — its neighbour lookup reads this.
@@ -2959,22 +2979,6 @@ fn reconstruct_intra_nxn(
     }
 
     Ok(())
-}
-
-/// Expand a 4x4 local prediction block into an MB-sized 256 array
-/// just so `write_block_luma` can share its signature with the
-/// Intra_16x16 path. The surrounding entries are ignored by the
-/// caller (it only reads the 4x4 window at (bx, by)).
-fn pred_block_to_mb(src4: &[i32; 16], bx: i32, by: i32) -> [i32; 256] {
-    let mut out = [0i32; 256];
-    for yy in 0..4 {
-        for xx in 0..4 {
-            let gx = (bx as usize) + xx;
-            let gy = (by as usize) + yy;
-            out[gy * 16 + gx] = src4[yy * 4 + xx];
-        }
-    }
-    out
 }
 
 // -------------------------------------------------------------------------
@@ -3119,8 +3123,10 @@ fn reconstruct_chroma_intra(
             }
             continue;
         }
-        let mut pred_samples = vec![0i32; out_len];
-        predict_chroma(chroma_mode, &samples, ct, bit_depth_c, &mut pred_samples);
+        // At most 8x16 samples here (4:4:4 went to its own path above).
+        let mut pred_samples = [0i32; 128];
+        let pred_samples = &mut pred_samples[..out_len];
+        predict_chroma(chroma_mode, &samples, ct, bit_depth_c, pred_samples);
 
         let qp_c = if plane == 0 { qp_cb } else { qp_cr };
         let sl4 = if plane == 0 { &sl4_cb } else { &sl4_cr };
@@ -3135,7 +3141,7 @@ fn reconstruct_chroma_intra(
                 mb,
                 plane,
                 cbp_chroma,
-                &pred_samples,
+                pred_samples,
                 true,
                 qp_c,
                 qs_c,
@@ -3209,7 +3215,8 @@ fn reconstruct_chroma_intra(
         // §8.5.4 step 2 — assemble the (MbWidthC)x(MbHeightC) rMb
         // (eq. 8-307) first: the §8.5.15 lossless DPCM (§8.5.4 step 3)
         // spans the WHOLE chroma MB, crossing 4x4 block boundaries.
-        let mut rmb = vec![0i32; out_len];
+        let mut rmb = [0i32; 128];
+        let rmb = &mut rmb[..out_len];
         for blk in 0..n_ac {
             // DC coefficient for this 4x4 block.
             let dc_c = if chroma_array_type == 1 {
@@ -3247,26 +3254,12 @@ fn reconstruct_chroma_intra(
         // §8.5.4 step 3 — lossless chroma DPCM: intra_chroma_pred_mode
         // 1 (horizontal) / 2 (vertical) → horPredFlag = 2 − mode.
         if bypass && (chroma_mode_idx == 1 || chroma_mode_idx == 2) {
-            intra_bypass_dpcm(
-                &mut rmb,
-                mbw_c as usize,
-                mbh_c as usize,
-                chroma_mode_idx == 1,
-            );
+            intra_bypass_dpcm(rmb, mbw_c as usize, mbh_c as usize, chroma_mode_idx == 1);
         }
 
         // §8.5.4 step 4 (eq. 8-308) — prediction add + clip + write.
-        for y in 0..mbh_c as usize {
-            for x in 0..mbw_c as usize {
-                let pidx = y * (mbw_c as usize) + x;
-                let v = clip_sample(pred_samples[pidx] + rmb[pidx], bit_depth_c);
-                if plane == 0 {
-                    writer.set_cb(pic, x as i32, y as i32, v);
-                } else {
-                    writer.set_cr(pic, x as i32, y as i32, v);
-                }
-            }
-        }
+        add_residual(pred_samples, rmb, bit_depth_c);
+        writer.write_chroma_mb(pic, plane, pred_samples, mbw_c as usize, mbh_c as usize);
     }
     let _ = c_mb_px;
     let _ = c_mb_py;
@@ -4721,27 +4714,12 @@ fn gather_samples_chroma(
 // Sample write helpers
 // -------------------------------------------------------------------------
 
-/// Combine an MB-sized prediction array with a 4x4 residual at
-/// position (bx, by), clip, and write into `pic.luma`.
-///
-/// `writer` applies the §6.4.1 eq. (6-10) field-MB y-stride; `(bx, by)`
-/// is the 4x4 block's top-left in MB-local luma coordinates (0..=15).
-fn write_block_luma(
-    writer: &MbWriter,
-    pic: &mut Picture,
-    pred_mb: &[i32; 256],
-    bx: i32,
-    by: i32,
-    residual_4x4: &[i32; 16],
-    bit_depth: u32,
-) {
-    for yy in 0..4 {
-        for xx in 0..4 {
-            let pred_idx = ((by as usize) + yy) * 16 + (bx as usize) + xx;
-            let res = residual_4x4[yy * 4 + xx];
-            let v = clip_sample(pred_mb[pred_idx] + res, bit_depth);
-            writer.set_luma(pic, bx + xx as i32, by + yy as i32, v);
-        }
+/// `Clip1( pred + residual )` sample by sample, into `pred`.
+#[inline]
+fn add_residual(pred: &mut [i32], residual: &[i32], bit_depth: u32) {
+    let max = (1i32 << bit_depth) - 1;
+    for (p, &r) in pred.iter_mut().zip(residual) {
+        *p = (*p + r).max(0).min(max);
     }
 }
 
@@ -4973,8 +4951,9 @@ fn reconstruct_mb_inter<R: RefPicProvider>(
     let mut pred_luma = [0i32; 256];
     // Chroma prediction samples: sized per chroma MB dims.
     let (mbw_c, mbh_c) = chroma_mb_dims(chroma_array_type);
-    let mut pred_cb = vec![0i32; (mbw_c as usize) * (mbh_c as usize)];
-    let mut pred_cr = vec![0i32; (mbw_c as usize) * (mbh_c as usize)];
+    let c_len = (mbw_c as usize) * (mbh_c as usize);
+    let (mut pred_cb, mut pred_cr) = ([0i32; 256], [0i32; 256]);
+    let (pred_cb, pred_cr) = (&mut pred_cb[..c_len], &mut pred_cr[..c_len]);
 
     // §6.4.8 — stamp the current MB's slice identity eagerly so that
     // later partitions' MVpred neighbour lookups (within the same MB)
@@ -5034,8 +5013,8 @@ fn reconstruct_mb_inter<R: RefPicProvider>(
             pic.pic_order_cnt,
             (pic.top_field_order_cnt, pic.bottom_field_order_cnt),
             &mut pred_luma,
-            &mut pred_cb,
-            &mut pred_cr,
+            pred_cb,
+            pred_cr,
             inter_debug,
             field_parity,
         )?;
@@ -5058,8 +5037,8 @@ fn reconstruct_mb_inter<R: RefPicProvider>(
             sps,
             pps,
             &pred_luma,
-            &pred_cb,
-            &pred_cr,
+            pred_cb,
+            pred_cr,
             &writer,
             pic,
             (mbaff_frame_flag && mb_field_decoding_flag) || slice_header.field_pic_flag,
@@ -5079,8 +5058,8 @@ fn reconstruct_mb_inter<R: RefPicProvider>(
         pps,
         &writer,
         &mut pred_luma,
-        &pred_cb,
-        &pred_cr,
+        pred_cb,
+        pred_cr,
         pic,
         mbaff_frame_flag && mb_field_decoding_flag,
         inter_debug,

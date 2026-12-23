@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   bits. Output unchanged.
 - Deblocking filters macroblock edges in 16-bit lanes up to 12 bits. Output
   unchanged.
+- Intra blocks are stored by row, and chroma reconstruction no longer
+  allocates per macroblock. Output unchanged.
 
 ## [0.2.1](https://github.com/OxideAV/oxideav-h264/compare/v0.2.0...v0.2.1) - 2026-12-13
 
