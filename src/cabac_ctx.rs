@@ -3410,6 +3410,66 @@ pub fn decode_last_significant_coeff_flag(
     Ok(bin == 1)
 }
 
+/// §7.3.5.3.3 — decode the significance map of a coded block of `span`
+/// (1..=64) scan positions. Returns the significant positions as a bit
+/// mask; its highest set bit is the last coefficient of the block.
+///
+/// The bins and contexts are those of [`decode_significant_coeff_flag`]
+/// / [`decode_last_significant_coeff_flag`] position by position, with
+/// the block category resolved once instead of per bin.
+pub(crate) fn decode_significance_map(
+    dec: &mut CabacDecoder<'_>,
+    ctxs: &mut CabacContexts,
+    block_type: BlockType,
+    span: u32,
+    field: bool,
+    num_c8x8: u32,
+) -> CabacResult<u64> {
+    let cat_offset = block_type.sig_block_cat_offset();
+    let sig_base = (block_type.sig_coef_ctx_offset(field) + cat_offset) as usize;
+    let last_base = (block_type.last_coef_ctx_offset(field) + cat_offset) as usize;
+    // (significant, last) ctxIdxInc of a position: eqs. (9-21) / (9-22)
+    // and Table 9-43.
+    match block_type.ctx_block_cat() {
+        3 => significance_map(dec, ctxs, span, |i| {
+            let inc = core::cmp::min(i / num_c8x8.max(1), 2) as usize;
+            (sig_base + inc, last_base + inc)
+        }),
+        5 | 9 | 13 => significance_map(dec, ctxs, span, |i| {
+            let (frame, fld, last) = TBL_9_43[i as usize];
+            let sig = if field { fld } else { frame };
+            (sig_base + usize::from(sig), last_base + usize::from(last))
+        }),
+        _ => significance_map(dec, ctxs, span, |i| {
+            (sig_base + i as usize, last_base + i as usize)
+        }),
+    }
+}
+
+/// [`decode_significance_map`] with `ctx_idx` giving the contexts of a
+/// scan position.
+#[inline(always)]
+fn significance_map(
+    dec: &mut CabacDecoder<'_>,
+    ctxs: &mut CabacContexts,
+    span: u32,
+    ctx_idx: impl Fn(u32) -> (usize, usize),
+) -> CabacResult<u64> {
+    let mut map = 0u64;
+    for i in 0..span - 1 {
+        let (sig, last) = ctx_idx(i);
+        if dec.decode_decision(ctxs.at_mut(sig))? != 0 {
+            map |= 1 << i;
+            if dec.decode_decision(ctxs.at_mut(last))? != 0 {
+                return Ok(map);
+            }
+        }
+    }
+    // No "last" flag fired: the final position is significant by
+    // inference.
+    Ok(map | 1 << (span - 1))
+}
+
 // ---------------------------------------------------------------------------
 // §9.3.3.1.3 — coeff_abs_level_minus1 (UEG0 with uCoff=14).
 // ---------------------------------------------------------------------------
