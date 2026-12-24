@@ -18,7 +18,7 @@ oxideav-core = "0.1"
 # (see fuzz/src/lib.rs). Workspace policy bars vendoring libavcodec
 # source — we only inspect the public C header (<libavcodec/avcodec.h>)
 # for function signatures + struct layouts.
-dlsym = "0.0.2"
+dlsym = "0.2.1"
 
 [dependencies.oxideav-h264]
 path = ".."
