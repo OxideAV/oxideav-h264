@@ -55,6 +55,7 @@ use crate::decoder::{Decoder as H264Driver, Event};
 use crate::dpb_output::{DpbOutput, OutputEntry, max_dpb_mbs_for_level};
 use crate::frame_thread::{Deferred, FtProvider, FtRef, FtSliceWork, Pool, SharedPlanes};
 use crate::mb_grid::MbGrid;
+use crate::nal::{AnnexBSplitter, NalUnitType};
 use crate::out_shape::{OutShape, ShapeTraits};
 use crate::picture::Picture;
 use crate::poc::{PocResult, PocSlice, PocSps, PocState, derive_poc};
@@ -480,6 +481,27 @@ pub struct H264CodecDecoder {
     /// `receive_frame` call while the `Frame::StreamParams` event
     /// announcing its shape is returned in front of it.
     held_frame: Option<VideoFrame>,
+}
+
+/// Whether pictures decode without this NAL unit: §7.4.1 has decoders
+/// ignore reserved and unspecified types, SEI is not required by the
+/// decoding process (Annex D), and the delimiter / filler types carry no
+/// picture data. A length prefix of 0 holds no unit at all.
+fn nal_is_dispensable(nal: &[u8]) -> bool {
+    nal.first().is_none_or(|&header| {
+        matches!(
+            NalUnitType::from_u8(header),
+            NalUnitType::Sei
+                | NalUnitType::AccessUnitDelimiter
+                | NalUnitType::EndOfSequence
+                | NalUnitType::EndOfStream
+                | NalUnitType::FillerData
+                | NalUnitType::PrefixNalUnit
+                | NalUnitType::DepthParameterSet
+                | NalUnitType::Reserved(_)
+                | NalUnitType::Unspecified(_)
+        )
+    })
 }
 
 impl H264CodecDecoder {
@@ -3668,6 +3690,11 @@ impl H264CodecDecoder {
                 let n = n as usize;
                 while i < data.len() {
                     if i + n > data.len() {
+                        // Zero bytes too few to be a prefix are padding
+                        // some writers leave; every unit was read.
+                        if data[i..].iter().all(|&b| b == 0) {
+                            break;
+                        }
                         return Err(Error::invalid("h264: AVCC length prefix truncated"));
                     }
                     let mut len = 0usize;
@@ -3678,17 +3705,15 @@ impl H264CodecDecoder {
                     if i + len > data.len() {
                         return Err(Error::invalid("h264: AVCC NAL payload truncated"));
                     }
-                    let ev = self
-                        .driver
-                        .process_nal(&data[i..i + len])
-                        .map_err(|e| Error::invalid(format!("h264 NAL parse: {e}")))?;
                     // Ignore per-slice errors so the stream can keep
                     // feeding. Real errors in parse step 1 (NAL parse)
                     // already aborted above; these are reconstruction
                     // errors the caller may want to log, but we drop
                     // them for now to avoid killing the stream on one
                     // broken slice (e.g. unsupported MB type).
-                    self.dispatch_event(ev);
+                    if let Some(ev) = self.parse_nal(&data[i..i + len])? {
+                        self.dispatch_event(ev);
+                    }
                     i += len;
                 }
                 Ok(())
@@ -3698,17 +3723,33 @@ impl H264CodecDecoder {
                 // borrow ends before we recurse into handle_event
                 // (which re-borrows self.driver to read active_sps /
                 // pps).
-                let events: Vec<_> = self.driver.process_annex_b(&data).collect();
+                let events: Vec<_> = AnnexBSplitter::new(&data)
+                    .map(|nal| self.parse_nal(nal))
+                    .collect();
                 for ev in events {
-                    match ev {
-                        Ok(ev) => self.dispatch_event(ev),
-                        Err(e) => {
-                            return Err(Error::invalid(format!("h264 NAL parse: {e}")));
-                        }
+                    if let Some(ev) = ev? {
+                        self.dispatch_event(ev);
                     }
                 }
                 Ok(())
             }
+        }
+    }
+
+    /// Parse one NAL unit into its event. A unit the decoding process
+    /// does not need is no reason to give up the picture it travels
+    /// with: when such a unit is malformed it is counted in
+    /// [`Self::decode_error_count`] and skipped (`Ok(None)`), and the
+    /// slices around it still decode. An error in a parameter set or a
+    /// slice is the caller's to see.
+    fn parse_nal(&mut self, nal: &[u8]) -> Result<Option<Event>> {
+        match self.driver.process_nal(nal) {
+            Ok(ev) => Ok(Some(ev)),
+            Err(_) if nal_is_dispensable(nal) => {
+                self.decode_errors += 1;
+                Ok(None)
+            }
+            Err(e) => Err(Error::invalid(format!("h264 NAL parse: {e}"))),
         }
     }
 

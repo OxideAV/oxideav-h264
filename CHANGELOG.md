@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A malformed SEI, delimiter, filler or reserved NAL unit, an empty one,
+  or zero padding after the last one no longer discards the slices of the
+  same access unit
+
 ## [0.2.1](https://github.com/OxideAV/oxideav-h264/compare/v0.2.0...v0.2.1) - 2026-12-13
 
 ### Other
