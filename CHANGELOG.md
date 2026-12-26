@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- CABAC: context indices resolved once per residual block, bins decoded by
+  select, 32-bit refills read in one load. Output unchanged.
+- Inter prediction filters 8-bit luma in 16-bit lanes, and chroma up to 10
+  bits. Output unchanged.
+- Deblocking filters macroblock edges in 16-bit lanes up to 12 bits. Output
+  unchanged.
+- Intra blocks are stored by row, and chroma reconstruction no longer
+  allocates per macroblock. Output unchanged.
+- MBAFF frames predict and reconstruct their inter macroblocks on the
+  worker pool, by row of macroblock pairs. Output unchanged.
+
 ### Fixed
 
 - A malformed SEI, delimiter, filler or reserved NAL unit, an empty one,

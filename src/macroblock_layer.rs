@@ -43,10 +43,9 @@ use crate::cabac::{CabacDecoder, CabacError};
 use crate::cabac_ctx::{
     BlockType, CabacContexts, MvdComponent, NeighbourCtx, SliceKind, decode_coded_block_flag,
     decode_coded_block_pattern, decode_coeff_abs_level_minus1, decode_coeff_sign_flag,
-    decode_intra_chroma_pred_mode, decode_last_significant_coeff_flag, decode_mb_qp_delta,
-    decode_mb_type_b, decode_mb_type_i, decode_mb_type_p, decode_mvd_lx,
-    decode_prev_intra_pred_mode_flag, decode_ref_idx_lx, decode_rem_intra_pred_mode,
-    decode_significant_coeff_flag, decode_transform_size_8x8_flag,
+    decode_intra_chroma_pred_mode, decode_mb_qp_delta, decode_mb_type_b, decode_mb_type_i,
+    decode_mb_type_p, decode_mvd_lx, decode_prev_intra_pred_mode_flag, decode_ref_idx_lx,
+    decode_rem_intra_pred_mode, decode_significance_map, decode_transform_size_8x8_flag,
 };
 use crate::cavlc::{CavlcError, CoeffTokenContext, parse_residual_block_cavlc};
 use crate::mv_deriv::{NeighbourSource, neighbour_4x4_map};
@@ -4499,12 +4498,6 @@ fn parse_residual_block_cabac(
     }
 
     // §7.3.5.3.3 — significance map, in forward scan order.
-    // `num_coeff` is the count of coefficients still to decode including
-    // the "last" one; it starts at `end_idx - start_idx + 1` and shrinks
-    // when `last_significant_coeff_flag[i]` fires.
-    let mut significant = [false; 64];
-    let span = end_idx - start_idx + 1;
-    let mut num_coeff_in_scan = span; // positions 0..num_coeff_in_scan-1 remain
     // `field` (parameter) — §9.3.3.1.3 / Table 9-34: FIELD-coded
     // macroblocks (MBAFF field MBs / field pictures) select the field
     // ctxIdxOffset column for significant_coeff_flag /
@@ -4513,35 +4506,17 @@ fn parse_residual_block_cabac(
     // §7.4.5.3.3 NumC8x8 — drives the eq. (9-22) chroma-DC ctxIdxInc
     // (Min(levelListIdx / NumC8x8, 2)); 2 at 4:2:2, 1 otherwise.
     let num_c8x8 = if chroma_array_type == 2 { 2 } else { 1 };
-    let mut i: u32 = 0;
-    while i + 1 < num_coeff_in_scan {
-        let sig = decode_significant_coeff_flag(cabac, ctxs, block_type, i, field, num_c8x8)?;
-        significant[i as usize] = sig;
-        if sig {
-            let last =
-                decode_last_significant_coeff_flag(cabac, ctxs, block_type, i, field, num_c8x8)?;
-            if last {
-                num_coeff_in_scan = i + 1;
-                break;
-            }
-        }
-        i += 1;
-    }
-    // The final scan position in `num_coeff_in_scan` is implicitly
-    // significant (that's what made the while loop terminate, either via
-    // `last_significant_coeff_flag == 1` or by hitting the trailing
-    // position that's always the block's last non-zero by construction).
-    significant[(num_coeff_in_scan - 1) as usize] = true;
+    let span = end_idx - start_idx + 1;
+    let mut map = decode_significance_map(cabac, ctxs, block_type, span, field, num_c8x8)?;
 
     // §7.3.5.3.3 — reverse-scan abs level + sign decode. The ctxIdx for
     // coeff_abs_level_minus1 bins 0 and 1+ depend on the running counts
     // of previously-decoded |level|=1 and |level|>1 values per §9.3.3.1.3.
     let mut num_eq1: u32 = 0;
     let mut num_gt1: u32 = 0;
-    for pos in (0..num_coeff_in_scan).rev() {
-        if !significant[pos as usize] {
-            continue;
-        }
+    while map != 0 {
+        let pos = 63 - map.leading_zeros();
+        map &= !(1 << pos);
         let abs_m1 = decode_coeff_abs_level_minus1(cabac, ctxs, block_type, num_eq1, num_gt1)?;
         let sign = decode_coeff_sign_flag(cabac)?;
         let val = ((abs_m1 + 1) as i32) * if sign { -1 } else { 1 };

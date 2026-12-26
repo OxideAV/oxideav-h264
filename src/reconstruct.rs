@@ -35,9 +35,9 @@
 #![allow(clippy::too_many_arguments)]
 
 use crate::deblock::{
-    BsInputs, EDGE_LINES, EdgeFilter, EdgeLines, EdgeSamples, FilterParams, Plane,
-    alpha_from_index, beta_from_index, derive_boundary_strength, edge_alpha_beta, filter_edge,
-    filter_lines_chroma, filter_lines_luma, tc0_from, tc0_lanes,
+    BsInputs, EDGE_LINES, EdgeFilter, EdgeLane, EdgeLines, EdgeSamples, FilterParams,
+    NARROW_LANE_DEPTH, Plane, alpha_from_index, beta_from_index, derive_boundary_strength,
+    edge_alpha_beta, filter_edge, filter_lines_chroma, filter_lines_luma, tc0_from, tc0_lanes,
 };
 use crate::inter_pred::{BiPredMode, WeightedEntry, weighted_pred_explicit};
 use crate::intra_pred::{
@@ -610,6 +610,36 @@ impl MbWriter {
         }
     }
 
+    /// Write the `W`-wide block of luma samples `samples` (row-major,
+    /// clipped) at `(bx, by)` of the macroblock — [`Self::set_luma`] for
+    /// each sample, by row.
+    fn write_luma_block<const W: usize>(
+        &self,
+        pic: &mut Picture,
+        bx: i32,
+        by: i32,
+        samples: &[i32],
+    ) {
+        let (rows, _) = samples.as_chunks::<W>();
+        let ys = self.luma_y_stride();
+        let (x0, y0) = (self.mb_px + bx, self.mb_py + by * ys);
+        let y_last = y0 + (rows.len() as i32 - 1) * ys;
+        let (w, h) = (pic.width_in_samples as i32, pic.height_in_samples as i32);
+        if x0 >= 0 && y0 >= 0 && x0 + W as i32 <= w && y_last < h {
+            let step = (ys * w) as usize;
+            let o = y0 as usize * w as usize + x0 as usize;
+            for (y, row) in rows.iter().enumerate() {
+                pic.luma.write_i32(o + y * step, row);
+            }
+        } else {
+            for (y, row) in rows.iter().enumerate() {
+                for (x, &v) in row.iter().enumerate() {
+                    self.set_luma(pic, bx + x as i32, by + y as i32, v);
+                }
+            }
+        }
+    }
+
     /// Write a Cb sample at `(x_in_mb, y_in_mb)` — coordinates relative
     /// to the chroma MB origin, in chroma samples.
     #[inline]
@@ -913,9 +943,15 @@ pub fn reconstruct_slice_no_deblock<R: RefPicProvider>(
 pub(crate) struct InterMbJob {
     /// Index into `SliceData::macroblocks`.
     idx: usize,
-    /// MB column / row in the picture.
+    /// MB column / row in the picture (in an MBAFF frame, the row of the
+    /// macroblock's place in its pair: even = top, odd = bottom).
     mb_x: u32,
     mb_y: u32,
+    /// §6.4.1 — picture position of the macroblock's first luma sample.
+    origin: (i32, i32),
+    /// §8.4.2.1 — for a field macroblock of an MBAFF frame, the parity
+    /// of its field (0 = top); its rows then lie two apart.
+    field_parity: Option<u8>,
     /// §7.4.5 QP_Y of the macroblock.
     qp_y: i32,
     /// The partitions with their derived (mvL0, mvL1).
@@ -935,10 +971,12 @@ fn derive_mb_inter_motion<R: RefPicProvider>(
     pic: &Picture,
     grid: &mut MbGrid,
     current_slice_id: i32,
+    // Of a field macroblock of an MBAFF frame (see [`InterMbJob`]).
+    field_parity: Option<u8>,
 ) -> Result<Vec<(InterPartition, Mv, Mv)>, ReconstructError> {
     if let Some(info) = grid.get_mut(mb_addr) {
         info.slice_id = current_slice_id;
-        info.mb_field_decoding_flag = false;
+        info.mb_field_decoding_flag = field_parity.is_some();
     }
     let partitions = derive_inter_partitions(
         mb,
@@ -960,7 +998,7 @@ fn derive_mb_inter_motion<R: RefPicProvider>(
             grid,
             false,
             current_slice_id,
-            None,
+            field_parity,
         );
         out.push((part, mv_l0, mv_l1));
     }
@@ -982,14 +1020,16 @@ fn synth_mb_inter<R: RefPicProvider>(
     pps: &Pps,
     ref_pics: &R,
     curr_poc: i32,
+    // Top / bottom field order counts of the current frame, read for
+    // field macroblocks only.
+    field_pocs: (i32, i32),
     // Where the macroblock is written: `out` with the macroblock's
     // top-left luma sample at `origin` (a one-macroblock scratch picture
     // at (0, 0), or the picture itself at the macroblock's position).
     out: &mut Picture,
     origin: (i32, i32),
 ) -> Result<(), ReconstructError> {
-    let mb_px = job.mb_x as i32 * 16;
-    let mb_py = job.mb_y as i32 * 16;
+    let (mb_px, mb_py) = job.origin;
     let mut pred_luma = [0i32; 256];
     let (mbw_c, mbh_c) = chroma_mb_dims(chroma_array_type);
     let mut pred_cb_store = [0i32; 256];
@@ -1017,14 +1057,12 @@ fn synth_mb_inter<R: RefPicProvider>(
             pps,
             ref_pics,
             curr_poc,
-            // Only frame macroblocks take this path (MBAFF frames stay
-            // serial), so the field order counts are never consulted.
-            (curr_poc, curr_poc),
+            field_pocs,
             &mut pred_luma,
             pred_cb,
             pred_cr,
             false,
-            None,
+            job.field_parity,
         )?;
     }
     let writer = MbWriter {
@@ -1053,28 +1091,29 @@ fn synth_mb_inter<R: RefPicProvider>(
         pred_cb,
         pred_cr,
         out,
-        false,
+        job.field_parity.is_some(),
         false,
     )
 }
 
-/// One macroblock row of the picture's sample planes, owned by one
-/// worker of the inter sample stage.
+/// One macroblock row of the picture's sample planes (one row of
+/// macroblock pairs in an MBAFF frame), owned by one worker of the inter
+/// sample stage.
 struct MbRowBand<'a> {
-    mb_y: u32,
+    row: u32,
     luma: SamplesMut<'a>,
     cb: SamplesMut<'a>,
     cr: SamplesMut<'a>,
 }
 
 /// Whether [`reconstruct_slice_no_deblock_threaded`] can split this
-/// slice into the motion / sample / intra passes. Excluded: MBAFF
-/// frames (field MB pairs interleave rows across two MB rows), SP / SI
-/// slices (§8.6 transform-domain inter reconstruction), FMO slice
-/// groups, and the per-MB debug traces.
+/// slice into the motion / sample / intra passes. Excluded: 4:4:4
+/// MBAFF frames (no stream to check them against), SP / SI slices (§8.6
+/// transform-domain inter reconstruction), FMO slice groups, and the
+/// per-MB debug traces.
 fn parallel_inter_eligible(slice_header: &SliceHeader, sps: &Sps, pps: &Pps) -> bool {
     let mbaff = sps.mb_adaptive_frame_field_flag && !slice_header.field_pic_flag;
-    !mbaff
+    !(mbaff && sps.chroma_array_type() == 3)
         && !matches!(slice_header.slice_type, SliceType::SP | SliceType::SI)
         && pps.num_slice_groups_minus1 == 0
         && !recon_debug_enabled()
@@ -1090,7 +1129,9 @@ fn parallel_inter_eligible(slice_header: &SliceHeader, sps: &Sps, pps: &Pps) -> 
 /// 1. in decoding order, every macroblock's QP_Y and grid record, and
 ///    for inter macroblocks the §8.4.1 motion vectors and reference
 ///    indices — everything a later macroblock's derivations read;
-/// 2. concurrently, by macroblock row, the §8.4.2 prediction and §8.5
+/// 2. concurrently, by macroblock row (in an MBAFF frame by row of
+///    macroblock pairs, whose two macroblocks may interleave their
+///    sample rows), the §8.4.2 prediction and §8.5
 ///    residual of every inter macroblock — it reads only the reference
 ///    pictures and writes only its own samples;
 /// 3. in decoding order, the intra macroblocks, whose §8.3 prediction
@@ -1125,31 +1166,37 @@ pub fn reconstruct_slice_no_deblock_threaded<R: RefPicProvider + Sync>(
         );
     }
     let chroma_array_type = sps.chroma_array_type();
-    grid.mbaff_frame_flag = false;
+    let mbaff = sps.mb_adaptive_frame_field_flag && !slice_header.field_pic_flag;
+    grid.mbaff_frame_flag = mbaff;
     let bit_depth_y = 8 + sps.bit_depth_luma_minus8;
     let bit_depth_c = 8 + sps.bit_depth_chroma_minus8;
     let slice_qp_y = 26 + pps.pic_init_qp_minus26 + slice_header.slice_qp_delta;
     let mut prev_qp_y = slice_qp_y;
     let current_slice_id = slice_header.first_mb_in_slice as i32;
-    let field_scan = slice_header.field_pic_flag;
+    // §7.3.4 — macroblock rows the samples of one macroblock spread
+    // over; MBAFF slices also count `first_mb_in_slice` in pairs.
+    let unit = 1 + u32::from(mbaff);
 
     // -------- Pass A: motion + grid, decoding order ----------------
     let mut jobs: Vec<InterMbJob> = Vec::new();
-    let mut intra_mbs: Vec<(usize, u32, i32)> = Vec::new();
+    let mut intra_mbs: Vec<(usize, u32, i32, bool)> = Vec::new();
     let mut failed: Option<(usize, ReconstructError)> = None;
-    let addrs = slice_header.first_mb_in_slice..;
+    let addrs = slice_header.first_mb_in_slice * unit..;
     for (curr_addr, (idx, mb)) in addrs.zip(slice_data.macroblocks.iter().enumerate()) {
         if curr_addr as usize >= grid.info.len() {
             break;
         }
+        // §7.4.4 — a field macroblock of an MBAFF frame.
+        let field_mb = mbaff && slice_data.mb_field_decoding_flags.get(idx) == Some(&true);
         let mb_qp_y = if mb.mb_type.is_i_pcm() || mb.is_skip {
             prev_qp_y
         } else {
             next_qp_y(prev_qp_y, mb.mb_qp_delta, sps.bit_depth_luma_minus8)
         };
         if mb.mb_type.is_intra() {
-            intra_mbs.push((idx, curr_addr, mb_qp_y));
+            intra_mbs.push((idx, curr_addr, mb_qp_y, field_mb));
         } else {
+            let field_parity = field_mb.then_some((curr_addr % 2) as u8);
             match derive_mb_inter_motion(
                 mb,
                 curr_addr,
@@ -1159,13 +1206,17 @@ pub fn reconstruct_slice_no_deblock_threaded<R: RefPicProvider + Sync>(
                 pic,
                 grid,
                 current_slice_id,
+                field_parity,
             ) {
                 Ok(parts) => {
-                    let (mb_x, mb_y) = grid.mb_xy(curr_addr);
+                    let (mb_x, mb_row) = grid.mb_xy(curr_addr / unit);
+                    let mb_y = mb_row * unit + curr_addr % unit;
                     jobs.push(InterMbJob {
                         idx,
                         mb_x,
                         mb_y,
+                        origin: mb_sample_origin(grid, curr_addr, mbaff, field_mb),
+                        field_parity,
                         qp_y: mb_qp_y,
                         parts,
                     });
@@ -1193,7 +1244,7 @@ pub fn reconstruct_slice_no_deblock_threaded<R: RefPicProvider + Sync>(
                 info.intra_chroma_pred_mode = pred.intra_chroma_pred_mode;
             }
             info.slice_id = current_slice_id;
-            info.mb_field_decoding_flag = false;
+            info.mb_field_decoding_flag = field_mb;
         }
         prev_qp_y = mb_qp_y;
     }
@@ -1213,34 +1264,37 @@ pub fn reconstruct_slice_no_deblock_threaded<R: RefPicProvider + Sync>(
         mbh_c as usize
     };
     let curr_poc = pic.pic_order_cnt;
-    // Jobs are in raster order: the contiguous run of each MB row.
+    let field_pocs = (pic.top_field_order_cnt, pic.bottom_field_order_cnt);
+    // Jobs are in raster order (of pairs in an MBAFF frame): the
+    // contiguous run of each band of `unit` MB rows.
     let mut rows: Vec<(u32, std::ops::Range<usize>)> = Vec::new();
     for (i, j) in jobs.iter().enumerate() {
         match rows.last_mut() {
-            Some((y, r)) if *y == j.mb_y => r.end = i + 1,
-            _ => rows.push((j.mb_y, i..i + 1)),
+            Some((y, r)) if *y == j.mb_y / unit => r.end = i + 1,
+            _ => rows.push((j.mb_y / unit, i..i + 1)),
         }
     }
     let mut bands: Vec<Option<MbRowBand<'_>>> = Vec::new();
+    let (band_l, band_c) = (unit as usize * 16 * width, unit as usize * mbh_c * cw);
     {
         let mut luma_rest = pic.luma.as_mut();
         let mut cb_rest = pic.cb.as_mut();
         let mut cr_rest = pic.cr.as_mut();
         let mut consumed_rows = 0u32;
-        for (mb_y, _) in &rows {
-            let skip = (*mb_y - consumed_rows) as usize;
-            luma_rest = luma_rest.into_tail(skip * 16 * width);
-            cb_rest = cb_rest.into_tail(skip * mbh_c * cw);
-            cr_rest = cr_rest.into_tail(skip * mbh_c * cw);
-            let (l, lr) = luma_rest.split_at(16 * width);
-            let (b, br) = cb_rest.split_at(mbh_c * cw);
-            let (r, rr) = cr_rest.split_at(mbh_c * cw);
+        for (row, _) in &rows {
+            let skip = (*row - consumed_rows) as usize;
+            luma_rest = luma_rest.into_tail(skip * band_l);
+            cb_rest = cb_rest.into_tail(skip * band_c);
+            cr_rest = cr_rest.into_tail(skip * band_c);
+            let (l, lr) = luma_rest.split_at(band_l);
+            let (b, br) = cb_rest.split_at(band_c);
+            let (r, rr) = cr_rest.split_at(band_c);
             luma_rest = lr;
             cb_rest = br;
             cr_rest = rr;
-            consumed_rows = mb_y + 1;
+            consumed_rows = row + 1;
             bands.push(Some(MbRowBand {
-                mb_y: *mb_y,
+                row: *row,
                 luma: l,
                 cb: b,
                 cr: r,
@@ -1266,7 +1320,7 @@ pub fn reconstruct_slice_no_deblock_threaded<R: RefPicProvider + Sync>(
                     let mut band = bands.lock().unwrap_or_else(|e| e.into_inner())[k]
                         .take()
                         .expect("row band taken once");
-                    debug_assert_eq!(band.mb_y, rows[k].0);
+                    debug_assert_eq!(band.row, rows[k].0);
                     for job in &jobs[rows[k].1.clone()] {
                         if let Err(e) = synth_mb_inter(
                             &mbs[job.idx],
@@ -1279,6 +1333,7 @@ pub fn reconstruct_slice_no_deblock_threaded<R: RefPicProvider + Sync>(
                             pps,
                             ref_pics,
                             curr_poc,
+                            field_pocs,
                             &mut scratch,
                             (0, 0),
                         ) {
@@ -1288,15 +1343,28 @@ pub fn reconstruct_slice_no_deblock_threaded<R: RefPicProvider + Sync>(
                             }
                             break;
                         }
+                        // First row of the macroblock in the band (in
+                        // macroblock heights or, interleaved, in rows)
+                        // and the step between its rows.
+                        let below = (job.mb_y % unit) as usize;
+                        let interleaved = job.field_parity.is_some();
+                        let row_of = |y: usize, height: usize| {
+                            if interleaved {
+                                below + 2 * y
+                            } else {
+                                below * height + y
+                            }
+                        };
                         let x0 = job.mb_x as usize * 16;
                         for y in 0..16 {
+                            let d = row_of(y, 16) * width + x0;
                             band.luma
-                                .slice_mut(y * width + x0..y * width + x0 + 16)
+                                .slice_mut(d..d + 16)
                                 .copy_from(scratch.luma.slice(y * 16..y * 16 + 16));
                         }
                         let cx0 = job.mb_x as usize * mbw_c;
                         for y in 0..mbh_c {
-                            let d = y * cw + cx0;
+                            let d = row_of(y, mbh_c) * cw + cx0;
                             let s = y * mbw_c;
                             band.cb
                                 .slice_mut(d..d + mbw_c)
@@ -1318,7 +1386,7 @@ pub fn reconstruct_slice_no_deblock_threaded<R: RefPicProvider + Sync>(
     let stop = failed.as_ref().map_or(usize::MAX, |(i, _)| *i);
 
     // -------- Pass C: intra MBs, decoding order --------------------
-    for &(idx, addr, qp_y) in &intra_mbs {
+    for &(idx, addr, qp_y, field_mb) in &intra_mbs {
         if idx >= stop {
             break;
         }
@@ -1333,10 +1401,10 @@ pub fn reconstruct_slice_no_deblock_threaded<R: RefPicProvider + Sync>(
             pps,
             pic,
             grid,
-            false,
-            false,
+            mbaff,
+            field_mb,
             current_slice_id,
-            field_scan,
+            field_mb || slice_header.field_pic_flag,
             luma_scaling_plane(sps, slice_header),
             None,
             IntraPass::Samples,
@@ -1986,12 +2054,8 @@ fn reconstruct_intra_16x16(
     // §8.5.2 step 4 (eq. 8-302) — add prediction + residual, clip,
     // write via MbWriter so §6.4.1 eq. (6-10) field-MB y-stride is
     // applied.
-    for y in 0..16usize {
-        for x in 0..16usize {
-            let v = clip_sample(pred[y * 16 + x] + rmb[y * 16 + x], bit_depth_y);
-            writer.set_luma(pic, x as i32, y as i32, v);
-        }
-    }
+    add_residual(&mut pred, &rmb, bit_depth_y);
+    writer.write_luma_mb(pic, &pred);
 
     // Chroma for the same MB.
     reconstruct_chroma_intra(
@@ -2803,13 +2867,8 @@ fn reconstruct_intra_nxn(
 
             // Add prediction + residual; write back via MbWriter so
             // §6.4.1 eq. (6-10) field-MB y-stride is applied.
-            for y in 0..8 {
-                for x in 0..8 {
-                    let idx = y * 8 + x;
-                    let v = clip_sample(pred_samples[idx] + residual[idx], bit_depth_y);
-                    writer.set_luma(pic, bx + x as i32, by + y as i32, v);
-                }
-            }
+            add_residual(&mut pred_samples, &residual, bit_depth_y);
+            writer.write_luma_block::<8>(pic, bx, by, &pred_samples);
 
             // Track intra_8x8_pred_modes in the grid BEFORE the next
             // 8x8 block is derived — its neighbour lookup reads this.
@@ -2943,12 +3002,11 @@ fn reconstruct_intra_nxn(
             // Combine + clip + write. For the §8.6.2 SI path the
             // prediction already entered through the transform domain
             // (eq. 8-432), so the sample write is Clip1Y(rij) alone.
-            let pred_for_write = if si_switch_qs.is_some() {
-                [0i32; 256]
-            } else {
-                pred_block_to_mb(&pred_samples, bx, by)
-            };
-            write_block_luma(writer, pic, &pred_for_write, bx, by, &residual, bit_depth_y);
+            if si_switch_qs.is_some() {
+                pred_samples = [0i32; 16];
+            }
+            add_residual(&mut pred_samples, &residual, bit_depth_y);
+            writer.write_luma_block::<4>(pic, bx, by, &pred_samples);
 
             // Track intra_4x4_pred_modes in the grid BEFORE the next
             // 4x4 block is derived — its neighbour lookup reads this.
@@ -2959,22 +3017,6 @@ fn reconstruct_intra_nxn(
     }
 
     Ok(())
-}
-
-/// Expand a 4x4 local prediction block into an MB-sized 256 array
-/// just so `write_block_luma` can share its signature with the
-/// Intra_16x16 path. The surrounding entries are ignored by the
-/// caller (it only reads the 4x4 window at (bx, by)).
-fn pred_block_to_mb(src4: &[i32; 16], bx: i32, by: i32) -> [i32; 256] {
-    let mut out = [0i32; 256];
-    for yy in 0..4 {
-        for xx in 0..4 {
-            let gx = (bx as usize) + xx;
-            let gy = (by as usize) + yy;
-            out[gy * 16 + gx] = src4[yy * 4 + xx];
-        }
-    }
-    out
 }
 
 // -------------------------------------------------------------------------
@@ -3119,8 +3161,10 @@ fn reconstruct_chroma_intra(
             }
             continue;
         }
-        let mut pred_samples = vec![0i32; out_len];
-        predict_chroma(chroma_mode, &samples, ct, bit_depth_c, &mut pred_samples);
+        // At most 8x16 samples here (4:4:4 went to its own path above).
+        let mut pred_samples = [0i32; 128];
+        let pred_samples = &mut pred_samples[..out_len];
+        predict_chroma(chroma_mode, &samples, ct, bit_depth_c, pred_samples);
 
         let qp_c = if plane == 0 { qp_cb } else { qp_cr };
         let sl4 = if plane == 0 { &sl4_cb } else { &sl4_cr };
@@ -3135,7 +3179,7 @@ fn reconstruct_chroma_intra(
                 mb,
                 plane,
                 cbp_chroma,
-                &pred_samples,
+                pred_samples,
                 true,
                 qp_c,
                 qs_c,
@@ -3209,7 +3253,8 @@ fn reconstruct_chroma_intra(
         // §8.5.4 step 2 — assemble the (MbWidthC)x(MbHeightC) rMb
         // (eq. 8-307) first: the §8.5.15 lossless DPCM (§8.5.4 step 3)
         // spans the WHOLE chroma MB, crossing 4x4 block boundaries.
-        let mut rmb = vec![0i32; out_len];
+        let mut rmb = [0i32; 128];
+        let rmb = &mut rmb[..out_len];
         for blk in 0..n_ac {
             // DC coefficient for this 4x4 block.
             let dc_c = if chroma_array_type == 1 {
@@ -3247,26 +3292,12 @@ fn reconstruct_chroma_intra(
         // §8.5.4 step 3 — lossless chroma DPCM: intra_chroma_pred_mode
         // 1 (horizontal) / 2 (vertical) → horPredFlag = 2 − mode.
         if bypass && (chroma_mode_idx == 1 || chroma_mode_idx == 2) {
-            intra_bypass_dpcm(
-                &mut rmb,
-                mbw_c as usize,
-                mbh_c as usize,
-                chroma_mode_idx == 1,
-            );
+            intra_bypass_dpcm(rmb, mbw_c as usize, mbh_c as usize, chroma_mode_idx == 1);
         }
 
         // §8.5.4 step 4 (eq. 8-308) — prediction add + clip + write.
-        for y in 0..mbh_c as usize {
-            for x in 0..mbw_c as usize {
-                let pidx = y * (mbw_c as usize) + x;
-                let v = clip_sample(pred_samples[pidx] + rmb[pidx], bit_depth_c);
-                if plane == 0 {
-                    writer.set_cb(pic, x as i32, y as i32, v);
-                } else {
-                    writer.set_cr(pic, x as i32, y as i32, v);
-                }
-            }
-        }
+        add_residual(pred_samples, rmb, bit_depth_c);
+        writer.write_chroma_mb(pic, plane, pred_samples, mbw_c as usize, mbh_c as usize);
     }
     let _ = c_mb_px;
     let _ = c_mb_py;
@@ -4721,27 +4752,12 @@ fn gather_samples_chroma(
 // Sample write helpers
 // -------------------------------------------------------------------------
 
-/// Combine an MB-sized prediction array with a 4x4 residual at
-/// position (bx, by), clip, and write into `pic.luma`.
-///
-/// `writer` applies the §6.4.1 eq. (6-10) field-MB y-stride; `(bx, by)`
-/// is the 4x4 block's top-left in MB-local luma coordinates (0..=15).
-fn write_block_luma(
-    writer: &MbWriter,
-    pic: &mut Picture,
-    pred_mb: &[i32; 256],
-    bx: i32,
-    by: i32,
-    residual_4x4: &[i32; 16],
-    bit_depth: u32,
-) {
-    for yy in 0..4 {
-        for xx in 0..4 {
-            let pred_idx = ((by as usize) + yy) * 16 + (bx as usize) + xx;
-            let res = residual_4x4[yy * 4 + xx];
-            let v = clip_sample(pred_mb[pred_idx] + res, bit_depth);
-            writer.set_luma(pic, bx + xx as i32, by + yy as i32, v);
-        }
+/// `Clip1( pred + residual )` sample by sample, into `pred`.
+#[inline]
+fn add_residual(pred: &mut [i32], residual: &[i32], bit_depth: u32) {
+    let max = (1i32 << bit_depth) - 1;
+    for (p, &r) in pred.iter_mut().zip(residual) {
+        *p = (*p + r).max(0).min(max);
     }
 }
 
@@ -4973,8 +4989,9 @@ fn reconstruct_mb_inter<R: RefPicProvider>(
     let mut pred_luma = [0i32; 256];
     // Chroma prediction samples: sized per chroma MB dims.
     let (mbw_c, mbh_c) = chroma_mb_dims(chroma_array_type);
-    let mut pred_cb = vec![0i32; (mbw_c as usize) * (mbh_c as usize)];
-    let mut pred_cr = vec![0i32; (mbw_c as usize) * (mbh_c as usize)];
+    let c_len = (mbw_c as usize) * (mbh_c as usize);
+    let (mut pred_cb, mut pred_cr) = ([0i32; 256], [0i32; 256]);
+    let (pred_cb, pred_cr) = (&mut pred_cb[..c_len], &mut pred_cr[..c_len]);
 
     // §6.4.8 — stamp the current MB's slice identity eagerly so that
     // later partitions' MVpred neighbour lookups (within the same MB)
@@ -5034,8 +5051,8 @@ fn reconstruct_mb_inter<R: RefPicProvider>(
             pic.pic_order_cnt,
             (pic.top_field_order_cnt, pic.bottom_field_order_cnt),
             &mut pred_luma,
-            &mut pred_cb,
-            &mut pred_cr,
+            pred_cb,
+            pred_cr,
             inter_debug,
             field_parity,
         )?;
@@ -5058,8 +5075,8 @@ fn reconstruct_mb_inter<R: RefPicProvider>(
             sps,
             pps,
             &pred_luma,
-            &pred_cb,
-            &pred_cr,
+            pred_cb,
+            pred_cr,
             &writer,
             pic,
             (mbaff_frame_flag && mb_field_decoding_flag) || slice_header.field_pic_flag,
@@ -5079,8 +5096,8 @@ fn reconstruct_mb_inter<R: RefPicProvider>(
         pps,
         &writer,
         &mut pred_luma,
-        &pred_cb,
-        &pred_cr,
+        pred_cb,
+        pred_cr,
         pic,
         mbaff_frame_flag && mb_field_decoding_flag,
         inter_debug,
@@ -6912,7 +6929,6 @@ fn mc_chroma_partition(
         });
     }
 
-    let _ = bit_depth;
     if w == 0 || h == 0 || w > 16 || h > 16 {
         return Err(ReconstructError::IntraPredOutOfBounds);
     }
@@ -6930,7 +6946,16 @@ fn mc_chroma_partition(
             },
         };
         crate::mc::chroma(
-            &src, int_x, int_y, x_frac, y_frac, w as usize, h as usize, dst, dst_stride,
+            &src,
+            int_x,
+            int_y,
+            x_frac,
+            y_frac,
+            w as usize,
+            h as usize,
+            (1i32 << bit_depth) - 1,
+            dst,
+            dst_stride,
         );
     }
     Ok(())
@@ -11801,9 +11826,11 @@ fn deblock_luma_mb_frame(
     };
     let x0 = mb_x as usize * 16;
     let y0 = (mb_y * 16 - y_base) as usize;
+    let narrow = bit_depth <= NARROW_LANE_DEPTH;
     match &mut pic.luma {
-        Samples::U8(v) => edges.filter_luma(v, stride, x0, y0),
-        Samples::U16(v) => edges.filter_luma(v, stride, x0, y0),
+        Samples::U8(v) => edges.filter_luma::<_, i16>(v, stride, x0, y0),
+        Samples::U16(v) if narrow => edges.filter_luma::<_, i16>(v, stride, x0, y0),
+        Samples::U16(v) => edges.filter_luma::<_, i32>(v, stride, x0, y0),
     }
 }
 
@@ -11834,16 +11861,21 @@ impl FrameMbEdges<'_> {
     }
 
     /// Luma: the macroblock's samples start at `buf[y0 * stride + x0]`.
-    fn filter_luma<S: Sample>(&self, buf: &mut [S], stride: usize, x0: usize, y0: usize) {
+    fn filter_luma<S: Sample, T: EdgeLane>(
+        &self,
+        buf: &mut [S],
+        stride: usize,
+        x0: usize,
+        y0: usize,
+    ) {
         for horizontal in [false, true] {
             for edge in 0..4i32 {
-                let mut bs = [0i32; EDGE_LINES];
-                for (k, b) in bs.iter_mut().enumerate() {
-                    *b = self.bs(horizontal, edge, k as i32 / 4);
-                }
-                if bs.iter().all(|&b| b == 0) {
+                let segments: [i32; 4] =
+                    std::array::from_fn(|seg| self.bs(horizontal, edge, seg as i32));
+                if segments == [0; 4] {
                     continue;
                 }
+                let bs: [T; EDGE_LINES] = std::array::from_fn(|k| T::of(segments[k / 4]));
                 let p_qp = match (edge, horizontal) {
                     (0, false) => self.left_qp,
                     (0, true) => self.top_qp,
@@ -11856,13 +11888,13 @@ impl FrameMbEdges<'_> {
                 else {
                     continue;
                 };
-                let tc0: [i32; EDGE_LINES] = tc0_lanes(&bs, index_a, self.bit_depth);
+                let tc0 = tc0_lanes(&bs, index_a, self.bit_depth);
                 let (q0, across, along) = if horizontal {
                     ((y0 + 4 * edge as usize) * stride + x0, stride, 1)
                 } else {
                     (y0 * stride + x0 + 4 * edge as usize, 1, stride)
                 };
-                let mut lines = EdgeLines::<EDGE_LINES>::new();
+                let mut lines = EdgeLines::<T>::new();
                 lines.load(buf, q0, across, along, EDGE_LINES, 4);
                 filter_lines_luma(&mut lines, &bs, &tc0, alpha, beta, self.max);
                 lines.store(buf, q0, across, along, EDGE_LINES, 3);
@@ -12475,20 +12507,37 @@ fn chroma_edge_lines<const N: usize>(
     across: usize,
     along: usize,
 ) {
-    let tc0 = tc0_lanes(bs, index_a, bit_depth);
-    let mut e = EdgeLines::<N>::new();
+    let limits = (alpha, beta, max);
+    let steps = (q0, across, along);
     match buf {
         Samples::U8(v) => {
-            e.load(v, q0, across, along, N, 2);
-            filter_lines_chroma(&mut e, bs, &tc0, alpha, beta, max);
-            e.store(v, q0, across, along, N, 1);
+            chroma_edge_lanes::<_, i16, N>(v, bs, index_a, limits, bit_depth, steps);
+        }
+        Samples::U16(v) if bit_depth <= NARROW_LANE_DEPTH => {
+            chroma_edge_lanes::<_, i16, N>(v, bs, index_a, limits, bit_depth, steps);
         }
         Samples::U16(v) => {
-            e.load(v, q0, across, along, N, 2);
-            filter_lines_chroma(&mut e, bs, &tc0, alpha, beta, max);
-            e.store(v, q0, across, along, N, 1);
+            chroma_edge_lanes::<_, i32, N>(v, bs, index_a, limits, bit_depth, steps);
         }
     }
+}
+
+/// [`chroma_edge_lines`] in one sample and lane type.
+#[inline(always)]
+fn chroma_edge_lanes<S: Sample, T: EdgeLane, const N: usize>(
+    buf: &mut [S],
+    bs: &[i32; N],
+    index_a: i32,
+    (alpha, beta, max): (i32, i32, i32),
+    bit_depth: u32,
+    (q0, across, along): (usize, usize, usize),
+) {
+    let bs = bs.map(T::of);
+    let tc0 = tc0_lanes(&bs, index_a, bit_depth);
+    let mut e = EdgeLines::<T, N>::new();
+    e.load(buf, q0, across, along, N, 2);
+    filter_lines_chroma(&mut e, &bs, &tc0, alpha, beta, max);
+    e.store(buf, q0, across, along, N, 1);
 }
 
 /// §8.7.2.1 — bS of a luma edge segment between the 4x4 blocks
@@ -13652,6 +13701,7 @@ pub(crate) fn ft_motion_pass<R: RefPicProvider>(
                 pic,
                 grid,
                 current_slice_id,
+                None,
             ) {
                 Ok(parts) => parts,
                 Err(e) => return (plan, Err(e)),
@@ -13664,6 +13714,8 @@ pub(crate) fn ft_motion_pass<R: RefPicProvider>(
                 idx,
                 mb_x,
                 mb_y,
+                origin: (mb_x as i32 * 16, mb_y as i32 * 16),
+                field_parity: None,
                 qp_y: mb_qp_y,
                 parts,
             });
@@ -14036,6 +14088,7 @@ pub(crate) fn ft_motion_stage(
                     pic,
                     grid,
                     current_slice_id,
+                    None,
                 ) {
                     Ok(parts) => {
                         let (mb_x, mb_y) = grid.mb_xy(paddr);
@@ -14043,6 +14096,8 @@ pub(crate) fn ft_motion_stage(
                             idx,
                             mb_x,
                             mb_y,
+                            origin: (mb_x as i32 * 16, mb_y as i32 * 16),
+                            field_parity: None,
                             qp_y,
                             parts,
                         });
@@ -14087,8 +14142,9 @@ pub(crate) fn ft_inter_mb<R: RefPicProvider>(
         pps,
         ref_pics,
         curr_poc,
+        (curr_poc, curr_poc),
         pic,
-        (job.mb_x as i32 * 16, job.mb_y as i32 * 16),
+        job.origin,
     )
 }
 

@@ -187,8 +187,11 @@ pub(crate) static RANGE_TAB_LPS: [[u8; 4]; 64] = [
 // verbatim from ITU-T Rec. H.264 (08/2024), document page 279.
 // ---------------------------------------------------------------------------
 
+/// Table 9-45 by outcome: `[transIdxMPS, transIdxLPS]`.
+static TRANS_IDX: [[u8; 64]; 2] = [TRANS_IDX_MPS, TRANS_IDX_LPS];
+
 /// Table 9-45 column `transIdxLPS` — next `pStateIdx` after decoding an LPS.
-pub(crate) static TRANS_IDX_LPS: [u8; 64] = [
+pub(crate) const TRANS_IDX_LPS: [u8; 64] = [
     // pStateIdx  0..15
     0, 0, 1, 2, 2, 4, 4, 5, 6, 7, 8, 9, 9, 11, 11, 12, // pStateIdx 16..31
     13, 13, 15, 15, 16, 16, 18, 18, 19, 19, 21, 21, 22, 22, 23, 24, // pStateIdx 32..47
@@ -197,7 +200,7 @@ pub(crate) static TRANS_IDX_LPS: [u8; 64] = [
 ];
 
 /// Table 9-45 column `transIdxMPS` — next `pStateIdx` after decoding an MPS.
-pub(crate) static TRANS_IDX_MPS: [u8; 64] = [
+pub(crate) const TRANS_IDX_MPS: [u8; 64] = [
     // pStateIdx  0..15
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, // pStateIdx 16..31
     17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, // pStateIdx 32..47
@@ -299,6 +302,8 @@ pub struct CabacDecoder<'a> {
     /// Running count of bins decoded (decision + bypass + terminate).
     /// Used only for debug instrumentation, never affects decoding.
     bin_count: u64,
+    /// [`bin_trace_enabled`], read once so that a bin tests a field.
+    trace: bool,
 }
 
 /// Lookahead bits each engine operation may take into `codIOffset`
@@ -332,6 +337,7 @@ impl<'a> CabacDecoder<'a> {
             padding: 0,
             reader,
             bin_count: 0,
+            trace: bin_trace_enabled(),
         };
         dec.refill();
         Ok(dec)
@@ -443,44 +449,53 @@ impl<'a> CabacDecoder<'a> {
     ///   RenormD()
     #[inline]
     pub fn decode_decision(&mut self, ctx: &mut CtxState) -> CabacResult<u8> {
+        // One bin in several needs a refill, and none a trace line: both
+        // leave through a tail call, so the common path keeps its state in
+        // registers without saving any.
+        if self.pending < MIN_LOOKAHEAD || self.trace {
+            return self.decode_decision_refill(ctx);
+        }
+        self.decision(ctx)
+    }
+
+    /// [`Self::decode_decision`] of a bin that needs more lookahead (or a
+    /// trace line).
+    #[inline(never)]
+    fn decode_decision_refill(&mut self, ctx: &mut CtxState) -> CabacResult<u8> {
         if self.pending < MIN_LOOKAHEAD {
             self.refill();
         }
-        let trace = bin_trace_enabled();
-        let pre = if trace {
-            (ctx.state_idx, ctx.val_mps, self.cod_i_range, self.offset())
-        } else {
-            (0, 0, 0, 0)
-        };
-
-        // §9.3.3.2.1 equations (9-25) / (9-26).
-        let q_idx = ((self.cod_i_range >> 6) & 0b11) as usize;
-        let cod_i_range_lps = RANGE_TAB_LPS[ctx.state_idx as usize][q_idx] as u32;
-        self.cod_i_range -= cod_i_range_lps;
-
-        let scaled = self.scaled_range();
-        let bin_val: u8;
-        if self.value >= scaled {
-            // LPS path.
-            bin_val = 1 - ctx.val_mps;
-            self.value -= scaled;
-            self.cod_i_range = cod_i_range_lps;
-            // §9.3.3.2.1.1 equation (9-27).
-            if ctx.state_idx == 0 {
-                ctx.val_mps = 1 - ctx.val_mps;
-            }
-            ctx.state_idx = TRANS_IDX_LPS[ctx.state_idx as usize];
-        } else {
-            // MPS path.
-            bin_val = ctx.val_mps;
-            ctx.state_idx = TRANS_IDX_MPS[ctx.state_idx as usize];
+        if !self.trace {
+            return self.decision(ctx);
         }
+        let pre = (ctx.state_idx, ctx.val_mps, self.cod_i_range, self.offset());
+        let bin_val = self.decision(ctx)?;
+        self.trace_decision(pre, bin_val, ctx);
+        Ok(bin_val)
+    }
+
+    /// Figure 9-3 with at least [`MIN_LOOKAHEAD`] bits of lookahead. Both
+    /// outcomes are computed and selected: for many contexts the
+    /// comparison is close to a coin toss, which a branch mispredicts.
+    #[inline(always)]
+    fn decision(&mut self, ctx: &mut CtxState) -> CabacResult<u8> {
+        // §9.3.3.2.1 equations (9-25) / (9-26).
+        let state = usize::from(ctx.state_idx) & 63;
+        let q_idx = ((self.cod_i_range >> 6) & 0b11) as usize;
+        let range_lps = u32::from(RANGE_TAB_LPS[state][q_idx]);
+        let range_mps = self.cod_i_range - range_lps;
+
+        let scaled = u64::from(range_mps) << self.pending;
+        let lps = self.value >= scaled;
+        self.value -= if lps { scaled } else { 0 };
+        self.cod_i_range = if lps { range_lps } else { range_mps };
+        let bin_val = ctx.val_mps ^ u8::from(lps);
+        // §9.3.3.2.1.1 equation (9-27): valMPS flips on an LPS at state 0.
+        ctx.val_mps ^= u8::from(lps & (state == 0));
+        ctx.state_idx = TRANS_IDX[usize::from(lps)][state];
 
         self.renorm_d()?;
         self.bin_count = self.bin_count.wrapping_add(1);
-        if trace {
-            self.trace_decision(pre, bin_val, ctx);
-        }
         Ok(bin_val)
     }
 
@@ -528,7 +543,7 @@ impl<'a> CabacDecoder<'a> {
             0
         };
         self.bin_count = self.bin_count.wrapping_add(1);
-        if bin_trace_enabled() {
+        if self.trace {
             eprintln!(
                 "[BIN {:>8}] BP pre_range={:>4} pre_offset={:>4} bin={} post_range={:>4} post_offset={:>4}",
                 self.bin_count,
@@ -568,7 +583,7 @@ impl<'a> CabacDecoder<'a> {
             0
         };
         self.bin_count = self.bin_count.wrapping_add(1);
-        if bin_trace_enabled() {
+        if self.trace {
             eprintln!(
                 "[BIN {:>8}] TT pre_range={:>4} pre_offset={:>4} bin={} post_range={:>4} post_offset={:>4}",
                 self.bin_count,
@@ -593,13 +608,11 @@ impl<'a> CabacDecoder<'a> {
     #[inline(always)]
     fn renorm_d(&mut self) -> CabacResult<()> {
         // All doublings at once: `codIRange` (≥ 2 here) needs `shift`
-        // of them to reach 256, each taking one lookahead bit.
-        if self.cod_i_range < 256 {
-            let shift = self.cod_i_range.leading_zeros() - 23;
-            self.cod_i_range <<= shift;
-            self.take_bits(shift)?;
-        }
-        Ok(())
+        // of them to reach 256 (none from there on), each taking one
+        // lookahead bit.
+        let shift = self.cod_i_range.leading_zeros().saturating_sub(23);
+        self.cod_i_range <<= shift;
+        self.take_bits(shift)
     }
 }
 
