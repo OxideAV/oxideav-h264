@@ -58,25 +58,40 @@ fn context_from_byte(b: u8) -> SeiContext {
     // inside the spec ranges (e.g. *_length_minus1 ≤ 31, cpb_cnt_minus1
     // ≤ 31). `default()` is one specific cell of this space; this
     // function expands it.
-    SeiContext::default().with_initial_cpb_removal_delay_length_minus1(b & 0x1F).with_cpb_removal_delay_length_minus1((b >> 3) & 0x1F).with_dpb_output_delay_length_minus1((b >> 1) & 0x1F).with_time_offset_length((b >> 2) & 0x1F).with_nal_hrd_cpb_cnt_minus1(if b & 0x80 != 0 {
+    SeiContext::default()
+        .with_initial_cpb_removal_delay_length_minus1(b & 0x1F)
+        .with_cpb_removal_delay_length_minus1((b >> 3) & 0x1F)
+        .with_dpb_output_delay_length_minus1((b >> 1) & 0x1F)
+        .with_time_offset_length((b >> 2) & 0x1F)
+        .with_nal_hrd_cpb_cnt_minus1(if b & 0x80 != 0 {
             Some((b & 0x1F) as u32)
         } else {
             None
-        }).with_vcl_hrd_cpb_cnt_minus1(if b & 0x40 != 0 {
+        })
+        .with_vcl_hrd_cpb_cnt_minus1(if b & 0x40 != 0 {
             Some(((b >> 1) & 0x1F) as u32)
         } else {
             None
-        }).with_pic_struct_present_flag(b & 0x20 != 0).with_cpb_dpb_delays_present_flag(b & 0x10 != 0).with_num_slice_groups(1 + ((b as u32) & 0x07)).with_pic_size_in_map_units(((b as u32) & 0x0F) * 16).with_frame_mbs_only_flag(b & 0x08 == 0).with_num_depth_views(((b as u32) >> 5) & 0x07).with_mvc_view_ref_counts((0..((b as usize) & 0x03))
-            .map(|i| {
-                let n = (b >> (i % 6)) & 0x03;
-                MvcViewRefCounts {
-                    num_anchor_refs_l0: n,
-                    num_anchor_refs_l1: (b >> 1) & 0x03,
-                    num_non_anchor_refs_l0: (b >> 2) & 0x03,
-                    num_non_anchor_refs_l1: (b >> 3) & 0x03,
-                }
-            })
-            .collect())
+        })
+        .with_pic_struct_present_flag(b & 0x20 != 0)
+        .with_cpb_dpb_delays_present_flag(b & 0x10 != 0)
+        .with_num_slice_groups(1 + ((b as u32) & 0x07))
+        .with_pic_size_in_map_units(((b as u32) & 0x0F) * 16)
+        .with_frame_mbs_only_flag(b & 0x08 == 0)
+        .with_num_depth_views(((b as u32) >> 5) & 0x07)
+        .with_mvc_view_ref_counts(
+            (0..((b as usize) & 0x03))
+                .map(|i| {
+                    let n = (b >> (i % 6)) & 0x03;
+                    MvcViewRefCounts {
+                        num_anchor_refs_l0: n,
+                        num_anchor_refs_l1: (b >> 1) & 0x03,
+                        num_non_anchor_refs_l0: (b >> 2) & 0x03,
+                        num_non_anchor_refs_l1: (b >> 3) & 0x03,
+                    }
+                })
+                .collect(),
+        )
 }
 
 fuzz_target!(|data: &[u8]| {
