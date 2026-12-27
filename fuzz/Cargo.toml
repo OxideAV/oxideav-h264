@@ -10,7 +10,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-oxideav-core = "0.1"
+oxideav-core = "0.3"
 # dlsym is the only libavcodec interop: the ffmpeg oracle harness
 # `dlopen`s the system-installed libavcodec shared library at startup.
 # No `*-sys` crate, no libavcodec source pulled into the dep tree.
